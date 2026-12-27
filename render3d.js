@@ -17,6 +17,7 @@ const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tez
 const PENCERE = 8; // gökyüzü ışığı doğrudan örneklenen en çok cam sayısı
 const LAMBA = 32; // akşam dış görüntüde ışığı yanan en çok oda
 const ONIZLEME_ORNEK = 160;
+const DURAN_PIKSEL = 620e3, HAREKET_PIKSEL = [90e3, 150e3, 250e3, 400e3]; // kamera oynarken ekran kartının yetiştiği en büyük boy seçilir
 const KAPI = 24; // kesintisiz gezide açılan en çok kapı
 const VIDEO_HIZ = 24; // saniyedeki kare; render_oda.dart geziHizi ile aynı olmalı
 // Hızlı ön izlemenin düz renkleri; duvar, parke, fayans, kumaş ve dolap kullanıcının seçiminden gelir
@@ -65,7 +66,7 @@ uniform vec2 boyut, tanGoz;
 uniform float kayma; // dış cephede düşey çizgiler eğilmesin: kamera yatay kalır, görüntü kaydırılır
 uniform mat3 kameraYon;
 uniform vec3 kameraYer;
-uniform int ornek, tohum, pencereSayisi, sekme;
+uniform int ornek, tohum, pencereSayisi, sekme, sade; // sade: kamera oynuyor; ince derz ve piksel içi kayma küçük karede leke olur
 uniform vec3 pKose[${PENCERE}], pU[${PENCERE}], pV[${PENCERE}];
 uniform vec3 lKose, lU, lV, lIsik;
 uniform vec3 gunesYon, gunesIsik, gokUst, gokUfuk;
@@ -102,7 +103,7 @@ float gurultu(vec2 p) {
 float bulut(vec2 p) { return 0.5 * gurultu(p) + 0.25 * gurultu(p * 2.03 + 7.1) + 0.15 * gurultu(p * 4.1 + 3.7) + 0.1 * gurultu(p * 8.3); }
 
 // Derzli karo: a = karo ölçüsü (m), derz genişliği; dönen x: derz mi, yzw kullanılmaz
-float derz(vec2 k, vec2 a, float g) { vec2 u = min(fract(k / a), 1.0 - fract(k / a)) * a; return step(min(u.x, u.y), g * 0.5); }
+float derz(vec2 k, vec2 a, float g) { if (sade == 1) return 0.0; vec2 u = min(fract(k / a), 1.0 - fract(k / a)) * a; return step(min(u.x, u.y), g * 0.5); }
 
 int odaNo(vec3 p) {
   ivec2 g = ivec2(floor((vec2(p.x, -p.z) - haritaYer.xy) / haritaYer.z));
@@ -352,7 +353,7 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
 #ifdef GEZI
   int cam = 0;
 #endif
-  for (int b = 0; b < sekme; b++) {
+  for (int b = 0; b < (sade == 1 ? min(sekme, 4) : sekme); b++) {
     vec3 duz, n; int m; float t;
     bool var = kesis(o, d, duz, n, m, t);
 #ifdef DIS
@@ -490,7 +491,9 @@ void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
   durum = uint(px.x) * 1973u + uint(px.y) * 9277u + uint(ornek + tohum * 4096) * 26699u + 1u;
   rast(); durum ^= uint(px.y) * 7919u; rast();
-  vec2 nk = (gl_FragCoord.xy + rast2() - 0.5) / boyut * 2.0 - 1.0;
+  vec2 kay = rast2() - 0.5;
+  if (sade == 1 && ornek == 0) kay = vec2(0.0);
+  vec2 nk = (gl_FragCoord.xy + kay) / boyut * 2.0 - 1.0;
   vec2 kure = nk * vec2(PI_, 0.5 * PI_);
   vec3 d = normalize(kameraYon * (panorama == 1 ? vec3(cos(kure.y) * sin(kure.x), sin(kure.y), -cos(kure.y) * cos(kure.x)) : vec3(nk * tanGoz + vec2(0.0, kayma), -1.0)));
   vec3 renk, n; float uzak;
@@ -664,7 +667,13 @@ vec3 egri(vec3 x) { // ACES yaklaşığı (Hill)
   return clamp(mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602) * x, 0.0, 1.0);
 }
 void main() {
-  vec4 r = texture(renk, vUv); vec3 c = texture(isik, vUv).rgb * max(r.rgb, vec3(0.03));
+  vec4 r = texture(renk, vUv);
+  if (olcum == 0) { // hareketteki küçük kare büyütülürken kenarlar merdiven olmasın (doku yumuşatmasız okunur)
+    vec2 b = vec2(textureSize(renk, 0)), k = vUv * b - 0.5, f = fract(k); ivec2 p = ivec2(floor(k)), son = ivec2(b) - 1;
+#define R(x, y) texelFetch(renk, clamp(p + ivec2(x, y), ivec2(0), son), 0)
+    r = mix(mix(R(0, 0), R(1, 0), f.x), mix(R(0, 1), R(1, 1), f.x), f.y);
+  }
+  vec3 c = texture(isik, vUv).rgb * max(r.rgb, vec3(0.03));
   if (olcum == 1) { o = vec4(log(par(c) + 1e-4), r.a < 9e3 ? 1.0 : 0.0, 0.0, 1.0); return; }
   c = egri(c * poz);
   c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
@@ -711,7 +720,7 @@ class OdaRenderi {
     const V = () => new THREE.Vector3(), V2 = () => new THREE.Vector2(), dizi = () => Array.from({ length: PENCERE }, V);
     this.izle = program(IZLE, {
       bvh: new MeshBVHUniformStruct(), malzemeler: new FloatVertexAttributeTexture(), normaller: new FloatVertexAttributeTexture(), eskiIsik: null, eskiRenk: null, eskiNormal: null,
-      boyut: V2(), tanGoz: V2(), kameraYon: new THREE.Matrix3(), kameraYer: V(), ornek: 0, tohum: 0, pencereSayisi: 0, sekme: 6,
+      boyut: V2(), tanGoz: V2(), kameraYon: new THREE.Matrix3(), kameraYer: V(), ornek: 0, tohum: 0, pencereSayisi: 0, sekme: 6, sade: 0,
       pKose: dizi(), pU: dizi(), pV: dizi(), lKose: V(), lU: V(), lV: V(), lIsik: V(), gunesYon: V(), gunesIsik: V(), gokUst: V(), gokUfuk: V(),
       disZemin: 0, panorama: 0, odaHarita: null, odaVeri: null, haritaYer: V(), haritaBoy: 1, haritaKat: 1, katKot: new Array(8).fill(0),
     });
@@ -741,6 +750,7 @@ class OdaRenderi {
     this.parlaklik = 1;
     this.poz = 1;
     this.citler = [];
+    this.hareketBoyu = 0; // HAREKET_PIKSEL sırası
     this.karoOrani = 0.05; // bir seferde çizilen kare oranı; ekran kartının hızına göre ayarlanır
     this.goz = { x: 0, y: 0, z: 1.5, aci: 0, egim: 0, fov: 74 };
     this.kontrolleriBagla();
@@ -1136,8 +1146,8 @@ class OdaRenderi {
 
   // Bina çevresinde dönen kamera; yere ve binanın içine girmez
   yorungeyeKoy() {
-    const y = this.yorunge, o = this.oda, enAz = o.zemin + 0.5;
-    y.uzak = Math.max(3, Math.min(150, y.uzak));
+    const y = this.yorunge, o = this.oda, kesik = o.dis?.kesik, enAz = kesik ? o.tavan + 0.8 : o.zemin + 0.5; // kesik evde kamera duvarların içine inmez
+    y.uzak = Math.max(kesik ? 4 : 3, Math.min(150, y.uzak));
     y.yuk = Math.max(Math.asin(Math.max(-1, Math.min(1, (enAz - y.z) / y.uzak))), Math.min(1.45, y.yuk));
     const c = Math.cos(y.yuk) * y.uzak;
     Object.assign(this.goz, { x: y.x + Math.cos(y.aci) * c, y: y.y + Math.sin(y.aci) * c, z: y.z + Math.sin(y.yuk) * y.uzak, aci: y.aci + Math.PI, egim: -y.yuk });
@@ -1152,7 +1162,7 @@ class OdaRenderi {
   kontrolleriBagla() {
     const t = this.tuval;
     let son = null;
-    const oynadi = () => { this.hareket = performance.now(); this.sifirla(); };
+    const oynadi = () => { this.hareket = performance.now(); this.sifirla(); this.yalnizKamera = true; };
     const kilitli = () => this.kip === 'render' || this.is || !this.oda || this.gezi;
     // Hızlı ön izleme dururken sürüklemek çevreye baktırır; bırakınca panele bildirilir (seçili durağın bakışı olur)
     let geziSon = null;
@@ -1346,6 +1356,7 @@ class OdaRenderi {
   sifirla() {
     this.kip = 'onizleme';
     this.bekleyen = true;
+    this.yalnizKamera = false;
   }
 
   // Son görüntü: w × h, n örnek; bitince PNG iner
@@ -1570,13 +1581,14 @@ class OdaRenderi {
     else {
       w = this.kap.clientWidth; h = this.kap.clientHeight;
       if (!w || !h) return false;
-      const k = Math.min(1, Math.sqrt((hareketli ? 90e3 : 620e3) / (w * h)));
+      const k = Math.min(1, Math.sqrt((hareketli ? HAREKET_PIKSEL[this.hareketBoyu] : DURAN_PIKSEL) / (w * h)));
       w = Math.max(16, Math.round(w * k)); h = Math.max(16, Math.round(h * k));
     }
+    this.duruldu = !hareketli && this.kip === 'onizleme' && this.hareketli; // hareketin temiz karesi, gürültülü ilk örneklerle değiştirilmez
     this.hareketli = hareketli;
+    this.kareBas = performance.now();
     this.hedefKur(w, h);
     this.ciz.setPixelRatio(1);
-    if (this.tuval.width !== w || this.tuval.height !== h) this.ciz.setSize(w, h, false);
     const u = this.izle.uniforms, g = this.goz;
     // Dar görüntüde (dikey) açı yükseklikten hesaplanır
     const yatay = Math.tan(g.fov * Math.PI / 360) * (w >= h ? 1 : w / h);
@@ -1589,7 +1601,7 @@ class OdaRenderi {
     const sag = new THREE.Vector3().crossVectors(ileri, new THREE.Vector3(0, 1, 0)).normalize(), ust = new THREE.Vector3().crossVectors(sag, ileri);
     u.kameraYon.value.set(sag.x, ust.x, -ileri.x, sag.y, ust.y, -ileri.y, sag.z, ust.z, -ileri.z);
     u.kameraYer.value.set(g.x, g.z, -g.y);
-    u.boyut.value.set(w, h);
+    u.boyut.value.set(w, h); u.sade.value = hareketli ? 1 : 0;
     this.ornek = 0; this.satir = 0; this.bekleyen = false; this.sonBitis = 0;
     u.tohum.value = (u.tohum.value + 1) % 1024;
     return true;
@@ -1608,14 +1620,20 @@ class OdaRenderi {
     const gl = this.gl;
     // Kuyrukta en çok iki dilim durur: biri çizilirken öteki hazır bekler, ekran kartı boş kalmaz
     while (this.citler.length && gl.clientWaitSync(this.citler[0].cit, 0, 0) !== gl.TIMEOUT_EXPIRED) {
-      const { cit, bas } = this.citler.shift(), sure = performance.now() - bas;
+      const { cit, bas, kareBas } = this.citler.shift(), sure = performance.now() - bas;
+      if (kareBas) { // kamera oynarken biten karenin süresi
+        const s = performance.now() - kareBas;
+        this.hareketBoyu = Math.max(0, Math.min(HAREKET_PIKSEL.length - 1, this.hareketBoyu + (s < 60 ? 1 : s > 130 ? -1 : 0)));
+      }
       gl.deleteSync(cit);
       const [az, cok] = this.kip === 'render' || this.kip === 'video' ? [120, 260] : [70, 160];
       this.karoOrani = Math.max(0.005, Math.min(1, this.karoOrani * (sure < az ? 1.25 : sure > cok ? 0.75 : 1)));
     }
     if (this.citler.length >= 2 || this.is?.yazici?.dolu()) return;
     if (this.kip === 'onizleme' && this.hareketli && !this.bekleyen && performance.now() - this.hareket > 300) this.bekleyen = true;
-    if (this.bekleyen && !this.basla()) return;
+    // Kamera oynarken başlanan kare atılmaz: yoksa tekerlek hızlı dönünce ekrana hiç kare gelmez
+    const suren = this.yalnizKamera && this.hareketli && this.ornek === 0 && this.satir > 0;
+    if (this.bekleyen && !suren && !this.basla()) return;
     const hedefOrnek = this.kip === 'render' || this.kip === 'video' ? this.son.n : this.hareketli ? 24 : ONIZLEME_ORNEK;
     if (this.kip === 'bitti' || this.ornek >= hedefOrnek) {
       if (this.gosterilmeli) this.goster();
@@ -1654,7 +1672,7 @@ class OdaRenderi {
         if (n === hedefOrnek) { this.isBildir(0); this.kareBitti(); }
       } else {
         if (this.pozBekliyor) { this.pozOlc(); this.pozBekliyor = !this.hareketli && n < 4; } // ilk kareler gürültülü: birkaç kez ölçülür
-        if (n === hedefOrnek || n <= 4 || n % (this.kip === 'render' ? 16 : 8) === 0 || this.hareketli) this.goster();
+        if (n === hedefOrnek || n === 4 || (n < 4 && !this.duruldu) || n % (this.kip === 'render' ? 16 : 8) === 0 || this.hareketli) this.goster();
         if (this.is) {
           this.isBildir(n / hedefOrnek);
           if (n === hedefOrnek) this.kareBitti();
@@ -1665,7 +1683,7 @@ class OdaRenderi {
         } else if (n === hedefOrnek && !this.hareketli) this.bildir({ durum: 'onizleme', oran: 1 });
       }
     }
-    this.citler.push({ cit: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), bas });
+    this.citler.push({ cit: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), bas, kareBas: this.hareketli && this.ornek === 1 && this.satir === 0 ? this.kareBas : 0 });
     gl.flush();
   }
 
@@ -1704,6 +1722,13 @@ class OdaRenderi {
 
   // kaynak_: videoda geçmişle birleştirilmiş kare
   goster(kaynak_) {
+    // Boyu değişen tuval silinir: ancak yeni kare çizilirken değiştirilir. Oynarken küçük kare büyütülerek gösterilir, tuvalin boyu aynı kalır
+    let w = this.w, h = this.h;
+    if (this.hareketli && this.kip === 'onizleme') {
+      const kw = this.kap.clientWidth || w, kh = this.kap.clientHeight || h, k = Math.min(1, Math.sqrt(DURAN_PIKSEL / (kw * kh)));
+      w = Math.max(16, Math.round(kw * k)); h = Math.max(16, Math.round(kh * k));
+    }
+    if (this.tuval.width !== w || this.tuval.height !== h) this.ciz.setSize(w, h, false);
     const [isik, renk, normal] = (kaynak_ ?? this.sonBirikim).textures, a = this.arit.uniforms, u = this.izle.uniforms;
     a.renk.value = renk; a.normal_.value = normal;
     a.tanGoz.value.copy(u.tanGoz.value); a.boyut.value.set(this.w, this.h); a.kameraYon.value.copy(u.kameraYon.value); a.kayma.value = u.kayma.value;

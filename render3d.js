@@ -17,8 +17,12 @@ const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tez
 const PENCERE = 8; // gökyüzü ışığı doğrudan örneklenen en çok cam sayısı
 const LAMBA = 32; // akşam dış görüntüde ışığı yanan en çok oda
 const ONIZLEME_ORNEK = 160;
-const KAPI = 12; // kesintisiz gezide açılan en çok kapı
+const KAPI = 24; // kesintisiz gezide açılan en çok kapı
 const VIDEO_HIZ = 24; // saniyedeki kare; render_oda.dart geziHizi ile aynı olmalı
+// Hızlı ön izlemenin düz renkleri; duvar, parke, fayans, kumaş ve dolap kullanıcının seçiminden gelir
+const DUZ_RENK = { tavan: '#f2f1ee', duvar_fayansi: '#e4e6e3', tezgah_fayansi: '#e6e8e4', supurgelik: '#f0efec', kapi: '#a9805a', dograma: '#33363a', metal: '#b9bcc0', mermer: '#e2ded8', sap: '#aaa69e',
+  carsaf: '#f3f1ec', ortu: '#a9a59c', ahsap: '#9b7450', koyu: '#3a3a3c', tas: '#cfcac2', celik: '#a9adb0', krom: '#c6cacd', porselen: '#f6f6f4', ayna: '#b9cdd6', cam_siyah: '#1d1f22', cephe: '#ecebe6', cati: '#5a5e62',
+  subasman: '#a5a49f', hali: '#b7aa98', yaprak: '#5f7d4a', opal: '#f4efe4', calacatta: '#ece9e4', pirinc: '#b8955a', ceviz: '#6d4a32', isik: '#ffffff' };
 const GECMIS = 96; // videoda bir pikselin önceki karelerden taşıdığı en çok örnek
 
 const TEPE = /* glsl */`
@@ -1031,7 +1035,22 @@ class OdaRenderi {
     const t = this.tuval;
     let son = null;
     const oynadi = () => { this.hareket = performance.now(); this.sifirla(); };
-    const kilitli = () => this.kip === 'render' || this.is || !this.oda;
+    const kilitli = () => this.kip === 'render' || this.is || !this.oda || this.gezi;
+    // Hızlı ön izleme dururken sürüklemek çevreye baktırır; bırakınca panele bildirilir (seçili durağın bakışı olur)
+    let geziSon = null;
+    t.addEventListener('pointerdown', (e) => { if (this.gezi?.kareler?.length && !this.gezi.oynuyor) { geziSon = [e.clientX, e.clientY]; t.setPointerCapture(e.pointerId); t.style.cursor = 'grabbing'; } });
+    t.addEventListener('pointermove', (e) => {
+      const g = this.gezi;
+      if (!geziSon || !g?.kareler?.length || g.oynuyor) return;
+      const k = 76 * Math.PI / 180 / Math.max(t.clientWidth, 1), b = g.bakis ??= g.kareler[Math.round(g.kare)].slice(3, 5);
+      b[0] += (e.clientX - geziSon[0]) * k;
+      b[1] = Math.max(-1, Math.min(0.7, b[1] + (e.clientY - geziSon[1]) * k));
+      geziSon = [e.clientX, e.clientY];
+      g.ciz = true;
+    });
+    const geziBirak = () => { if (geziSon && this.gezi?.bakis) this.bildir({ durum: 'gezi_bakis', aci: this.gezi.bakis[0], egim: this.gezi.bakis[1] }); geziSon = null; };
+    t.addEventListener('pointerup', geziBirak);
+    t.addEventListener('pointercancel', geziBirak);
     t.addEventListener('pointerdown', (e) => { if (kilitli()) return; son = [e.clientX, e.clientY]; t.setPointerCapture(e.pointerId); t.focus(); t.style.cursor = 'grabbing'; });
     t.addEventListener('pointermove', (e) => {
       if (!son || kilitli()) return;
@@ -1072,6 +1091,128 @@ class OdaRenderi {
     });
   }
 
+  // Kamera yolunun hızlı ön izlemesi: ışın izlenmez, ev düz boyayla ekran kartının kendi yöntemiyle çizilir; gerçek hızında oynar.
+  // metin: {oda: dış cephenin oda verisi, ayar: renkler, kapilar: evdeki bütün kanatlar}
+  geziYukle(metin) {
+    if (!this.veri || this.is) return;
+    const { oda, ayar, kapilar } = JSON.parse(metin), onceki = this.gezi;
+    this.geziTemizle();
+    const sahne = new THREE.Scene(), renk = { ...DUZ_RENK, duvar: ayar.duvar, parke: ayar.parke, yer_fayansi: ayar.fayans, kumas: ayar.kumas, dolap: ayar.dolap, cephe: ayar.cephe, cati: ayar.cati };
+    const renkler = MALZEME.map((m) => new THREE.Color(renk[m] ?? '#cccccc')), cam = MALZEME.indexOf('cam');
+    const boya = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    const camBoya = new THREE.MeshBasicMaterial({ color: 0x9cc4d8, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide });
+    const ag = (u, sec, malzeme) => {
+      const n = u.malzeme.reduce((t, m) => t + sec(m), 0), konum = new Float32Array(3 * n), normal = new Float32Array(3 * n), c = new Float32Array(3 * n);
+      let j = 0;
+      u.malzeme.forEach((m, i) => {
+        if (!sec(m)) return;
+        for (let a = 0; a < 3; a++) { konum[j + a] = u.konum[3 * i + a]; normal[j + a] = u.normal[3 * i + a]; }
+        renkler[m].toArray(c, j);
+        j += 3;
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(konum, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+      return new THREE.Mesh(geo, malzeme);
+    };
+    const dolu = (m) => (m === cam ? 0 : 1), yapi = this.disYapiKur(oda.dis.odalar, kapilar);
+    sahne.add(ag(yapi, dolu, boya), ag(yapi, (m) => 1 - dolu(m), camBoya), ag(ucgenle(mobilyaParcalari(oda.mobilya ?? [], 2.7)), dolu, boya));
+    const zemin = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2).translate(0, this.veri.zeminKotu - 0.01, 0), new THREE.MeshBasicMaterial({ color: 0x9aa388 }));
+    const gunes = new THREE.DirectionalLight(0xffffff, 1.1);
+    gunes.position.set(0.5, 1, 0.8);
+    sahne.add(zemin, new THREE.HemisphereLight(0xffffff, 0xb5aea2, 2.3), gunes);
+    const kanatlar = new Map(kapilar.map((k) => {
+      const m = ag(ucgenle(kanat(k)), dolu, boya);
+      m.position.set(k.x, k.z0, -k.y);
+      m.rotation.y = k.aci;
+      sahne.add(m);
+      return [JSON.stringify([k.dis, k.z0]), { m, k }];
+    }));
+    this.gezi = { sahne, boya, camBoya, kanatlar, kamera: new THREE.PerspectiveCamera(50, 1, 0.05, 500), kareler: [], kare: 0, ciz: true };
+    if (onceki?.yol) { this.geziYol(onceki.yol); this.geziKare(onceki.kare); }
+  }
+
+  // metin: {kareler: [[x, y, z, aci, egim, icerde]], kapilar, acilar} (GeziPlani)
+  geziYol(metin) {
+    const g = this.gezi;
+    if (!g) return;
+    const y = JSON.parse(metin);
+    // Yolda açılan kapının menteşesi öbür uçta olabilir: kanat yarım tur dönük başlar
+    for (const { m, k } of g.kanatlar.values()) { m.position.set(k.x, k.z0, -k.y); m.rotation.y = k.aci; }
+    Object.assign(g, { yol: metin, kareler: y.kareler, acilar: y.acilar, acilan: y.kapilar.map((k) => {
+      const v = g.kanatlar.get(JSON.stringify([k.dis, k.z0]));
+      v?.m.position.set(k.x, k.z0, -k.y);
+      return v?.m;
+    }), bakis: null, oynuyor: false, ciz: true });
+    g.kare = Math.min(g.kare, Math.max(0, g.kareler.length - 1));
+  }
+
+  geziKare(n) {
+    const g = this.gezi;
+    if (g) Object.assign(g, { kare: Math.max(0, Math.min(g.kareler.length - 1, n)), bakis: null, oynuyor: false, ciz: true });
+  }
+
+  geziOynat(oynasin) {
+    const g = this.gezi;
+    if (!g?.kareler.length) return;
+    if (oynasin && g.kare >= g.kareler.length - 1) g.kare = 0;
+    Object.assign(g, { oynuyor: oynasin, bas: performance.now() - g.kare / VIDEO_HIZ * 1000, bakis: null, ciz: true });
+    this.geziBildir();
+  }
+
+  geziBildir() { this.bildir({ durum: 'gezi', kare: Math.round(this.gezi.kare), oynuyor: !!this.gezi.oynuyor }); }
+
+  geziKapat() {
+    if (!this.gezi) return;
+    this.geziTemizle();
+    this.sifirla();
+  }
+
+  geziTemizle() {
+    this.gezi?.sahne.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+    this.gezi = null;
+  }
+
+  geziCiz() {
+    const g = this.gezi, olcek = Math.min(2, devicePixelRatio * 1.5), w = Math.round(this.kap.clientWidth * olcek), h = Math.round(this.kap.clientHeight * olcek), simdi = performance.now();
+    if (!w || !h || this.is) return;
+    if (g.oynuyor) {
+      g.kare = (simdi - g.bas) / 1000 * VIDEO_HIZ;
+      if (g.kare >= g.kareler.length - 1) { g.kare = g.kareler.length - 1; g.oynuyor = false; this.geziBildir(); }
+      else if (simdi - (g.bildirildi ?? 0) > 120) { g.bildirildi = simdi; this.geziBildir(); }
+      g.ciz = true;
+    }
+    if (this.tuval.width !== w || this.tuval.height !== h) { this.ciz.setPixelRatio(1); this.ciz.setSize(w, h, false); g.ciz = true; }
+    if (!g.ciz) return;
+    g.ciz = false;
+    // Çizilen kare videonunkidir, ekran daha sık yenilenir: iki karenin arası alınır
+    const i = Math.floor(g.kare), t = g.kare - i, a = g.kareler[i], b = g.kareler[Math.min(i + 1, g.kareler.length - 1)], ara = (p, q) => p + (q - p) * t;
+    const k = g.kamera;
+    if (a) {
+      const [aci, egim] = g.bakis ?? [ara(a[3], b[3]), ara(a[4], b[4])];
+      k.position.set(ara(a[0], b[0]), ara(a[2], b[2]), -ara(a[1], b[1]));
+      k.rotation.set(egim, aci - Math.PI / 2, 0, 'YXZ');
+      const j = Math.min(i + 1, g.acilar.length - 1);
+      g.acilan.forEach((m, n) => { if (m) m.rotation.y = ara(g.acilar[i][n], g.acilar[j][n]); });
+    }
+    // Videoyla aynı 16:9 kadraj; pencere başka orandaysa kenarları boş kalır
+    const en = Math.min(w, h * 16 / 9), boy = en * 9 / 16, x = (w - en) / 2, y = (h - boy) / 2;
+    k.aspect = 16 / 9;
+    k.fov = 2 * Math.atan(Math.tan(76 * Math.PI / 360) * 9 / 16) * 180 / Math.PI;
+    k.updateProjectionMatrix();
+    const c = this.ciz, eski = c.outputColorSpace;
+    c.setRenderTarget(null);
+    c.setViewport(0, 0, w, h); c.setScissorTest(false);
+    c.setClearColor(0x111111); c.clear();
+    c.setViewport(x, y, en, boy); c.setScissor(x, y, en, boy); c.setScissorTest(true);
+    c.setClearColor(0xc4d6e6); c.clear();
+    c.outputColorSpace = THREE.SRGBColorSpace; // ışın izleyici kendi dönüşümünü yapar, burada kütüphane yapar
+    c.render(g.sahne, k);
+    c.outputColorSpace = eski;
+    c.setScissorTest(false); c.setViewport(0, 0, w, h); c.setClearColor(0x000000);
+  }
+
   // Birikimi baştan başlatır (kamera, ayar ya da boyut değişti)
   sifirla() {
     this.kip = 'onizleme';
@@ -1080,6 +1221,7 @@ class OdaRenderi {
 
   // Son görüntü: w × h, n örnek; bitince PNG iner
   al(w, h, n, ad) {
+    this.geziKapat();
     if (!this.hazir || !this.oda || this.is) return;
     this.kip = 'render';
     this.son = { w, h, n, ad };
@@ -1090,6 +1232,7 @@ class OdaRenderi {
   // Toplu iş: {tur: 'resim' | 'video', w, h, n, ad, yazi, odalar: [{oda, ayar, fov}], isler: [{no: odalar sırası, ad, kareler: [[x, y, aci, yuk, uzak]]}]}
   // Resimde her iş tek kare ve tek PNG'dir, hepsi bir ZIP'te iner; videoda her iş bir çekimdir.
   async seri(metin) {
+    this.geziKapat();
     if (!this.hazir || !this.oda || this.is) return;
     const is = JSON.parse(metin);
     this.geri = { oda: this.odaMetni, ayar: this.ayarMetni, goz: { ...this.goz }, yorunge: this.yorunge && { ...this.yorunge } };
@@ -1325,6 +1468,7 @@ class OdaRenderi {
 
   // Her ekran yenilemesinde bir dilim çizilir; sonraki dilim için ekran kartının bitirmesi beklenir (arayüz donmaz)
   adim() {
+    if (this.etkin && this.gezi) return this.geziCiz();
     if (!this.etkin || !this.hazir || !this.oda) return;
     const gl = this.gl;
     // Kuyrukta en çok iki dilim durur: biri çizilirken öteki hazır bekler, ekran kartı boş kalmaz
@@ -1456,6 +1600,7 @@ class OdaRenderi {
 
   yokEt() {
     this.calisiyor = false;
+    this.geziTemizle();
     this.isBirak();
     this.gozlem.disconnect();
     for (const r of [...(this.birikim ?? []), ...(this.temiz ?? []), this.olcumHedefi]) r.dispose();

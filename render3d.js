@@ -17,12 +17,34 @@ const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tez
 const PENCERE = 8; // gökyüzü ışığı doğrudan örneklenen en çok cam sayısı
 const LAMBA = 32; // akşam dış görüntüde ışığı yanan en çok oda
 const ONIZLEME_ORNEK = 160;
+const KAPI = 12; // kesintisiz gezide açılan en çok kapı
 const VIDEO_HIZ = 24; // saniyedeki kare; render_oda.dart geziHizi ile aynı olmalı
 const GECMIS = 96; // videoda bir pikselin önceki karelerden taşıdığı en çok örnek
 
 const TEPE = /* glsl */`
 out vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+// Açılan kapı kanadı. Kendi eksenleri: x menteşeden dışarı, y yukarı, z kalınlık
+const KAPI_ORTAK = /* glsl */`
+uniform int kapiSayisi;
+uniform vec4 kapiYer[${KAPI}], kapiOlcu[${KAPI}]; // menteşenin altı + genişlik; yükseklik, kalınlık
+uniform vec4 kapiAci[${KAPI}], kapiEski[${KAPI}]; // cos, sin: şimdiki açı ve kapalı açı; eski: önceki karedeki açı
+vec3 kapiya(vec3 v, vec2 a) { return vec3(v.x * a.x - v.z * a.y, v.y, -v.x * a.y - v.z * a.x); }
+vec3 kapidan(vec3 v, vec2 a) { return vec3(v.x * a.x - v.z * a.y, v.y, -v.x * a.y - v.z * a.x); }
+`;
+// Yüzeyin önceki karedeki yeri: kapı kanadındaysa kanatla birlikte döner
+const KAPI_ESKI = /* glsl */`
+void eskiYer(inout vec3 P, inout vec3 n) {
+  for (int i = 0; i < kapiSayisi; i++) {
+    vec3 q = kapiya(P - kapiYer[i].xyz, kapiAci[i].xy);
+    if (q.x < -0.012 || q.x > kapiYer[i].w + 0.012 || q.y < -0.012 || q.y > kapiOlcu[i].x + 0.012 || abs(q.z) > 0.08) continue; // kol dahil
+    n = kapidan(kapiya(n, kapiAci[i].xy), kapiEski[i].xy);
+    P = kapiYer[i].xyz + kapidan(q, kapiEski[i].xy);
+    return;
+  }
+}
+`;
 
 const IZLE = /* glsl */`
 precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D; precision highp isampler2D;
@@ -49,6 +71,10 @@ uniform vec2 parkeYon;
 #ifdef DIS
 uniform vec3 cepheRenk, catiRenk, lambaYer[${LAMBA}], lambaIsik;
 uniform int lambaSayisi, kiremit, tasZemin, catiEksen;
+#endif
+#ifdef GEZI
+${KAPI_ORTAK}
+uniform int icerde;
 #endif
 
 const float PI_ = 3.14159265;
@@ -195,6 +221,9 @@ vec3 gok(vec3 o, vec3 d) {
   return mix(e, gokUfuk * 0.8, 1.0 - exp(-t / 90.0));
 }
 
+// Dolaylı ışıkta bulut ve ağaç aranmaz: hesabı pahalı, ışığa etkisi görünmez
+vec3 gokIsik(vec3 d) { return mix(gokUfuk, gokUst, pow(max(d.y, 0.0), 0.45)); }
+
 // n: üçgenin düzlemi (ışın başlangıcı bundan kaydırılır); ns: köşelerden yumuşatılmış normal (gölgeleme)
 bool kesis(vec3 o, vec3 d, out vec3 n, out vec3 ns, out int m, out float t) {
   uvec4 yuz = uvec4(0u); vec3 bar = vec3(0.0); float yan = 1.0;
@@ -267,6 +296,9 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
   ilkRenk = vec3(1.0); ilkNormal = vec3(0.0); ilkUzak = 1e4;
   bool ayna = true, ilk = true; float olas = 0.0, yol = 0.0;
   vec3 aynaN = vec3(0.0);
+#ifdef GEZI
+  int cam = 0;
+#endif
   for (int b = 0; b < sekme; b++) {
     vec3 duz, n; int m; float t;
     bool var = kesis(o, d, duz, n, m, t);
@@ -274,6 +306,10 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
     float tz = d.y < -1e-5 ? (disZemin - o.y) / d.y : -1.0; // sonsuz çevre zemini
     if (tz > 0.0 && (!var || tz < t)) { var = true; t = tz; m = 27; duz = n = vec3(0.0, 1.0, 0.0); }
     if (var && m == 29) { if (ayna) L += T * (ilk ? min(lambaIsik, vec3(8.0)) : lambaIsik); break; }
+#ifdef GEZI
+    // İçeriden bakınca cam yok sayılır, dışarısı kısılır: ışık odadaki göze göredir
+    if (var && m == 26 && ilk && icerde == 1) { yol += t; o = o + d * t - duz * 0.0015; if (cam == 0) T *= 0.35; if (cam++ < 4) b--; continue; } // camın iki yüzü sekmeden sayılmaz
+#endif
     if (var && m == 26) { // ince cam: bir kısmı yansır, kalanı geçer
       float F = 0.055 + 0.945 * pow(1.0 - max(dot(-d, n), 0.0), 5.0);
       yol += t;
@@ -291,14 +327,29 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
       if (!ayna) { float p = pencereOlasiligi(o, d); w = olas * olas / (olas * olas + p * p); }
       // Pencereden doğrudan görünen dışarısı kısılır: gözün gördüğü gibi, bembeyaz patlamasın
 #ifdef DIS
+#ifdef GEZI
+      L += T * (ayna ? gok(o, d) : gokIsik(d)) * w;
+#else
       L += T * gok(o, d) * w;
+#endif
 #else
       L += T * gok(o, d) * w * (ilk ? 0.3 : 1.0);
 #endif
       break;
     }
     vec3 p = o + d * t, renk; float f0, puruz;
+#ifdef GEZI
+    vec3 dp = p, dn = duz; // doku kanatla birlikte döner: kanat noktası kapalı konumuna taşınır
+    if (m == 7) for (int i = 0; i < kapiSayisi; i++) {
+      vec3 q = kapiya(p - kapiYer[i].xyz, kapiAci[i].xy);
+      if (all(greaterThan(q, vec3(-0.01, -0.01, -0.03))) && all(lessThan(q, vec3(kapiYer[i].w + 0.01, kapiOlcu[i].x + 0.01, 0.03)))) {
+        dp = kapiYer[i].xyz + kapidan(q, kapiAci[i].zw); dn = kapidan(kapiya(duz, kapiAci[i].xy), kapiAci[i].zw);
+      }
+    }
+    yuzey(m, dp, dn, renk, f0, puruz);
+#else
     yuzey(m, p, duz, renk, f0, puruz);
+#endif
     o = p + duz * 0.0015;
     yol += t;
     // Aynada görünen yer, aynanın arkasındaymış gibi kaydedilir: gren giderme aynadaki görüntüyü bulandırmaz
@@ -314,20 +365,39 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
       continue;
     }
     T *= renk;
-    if (gunesIsik.x > 0.0) {
+    bool gunesVar = gunesIsik.x > 0.0, camVar = pencereSayisi > 0;
+    float agir = 1.0;
+#ifdef GEZI
+    bool lambaVar = lambaSayisi > 0;
+    if (b > 0) { // dolaylı ışıkta kaynaklardan yalnız biri sorulur, sayılarıyla ağırlıklanır: ortalaması aynı, ışını yarı
+      agir = max(float(gunesVar) + float(camVar) + float(lambaVar), 1.0);
+      float r = rast() * agir;
+      bool g = gunesVar && r < 1.0; r -= float(gunesVar);
+      bool c = camVar && !g && r < 1.0;
+      lambaVar = lambaVar && !g && !c; gunesVar = g; camVar = c;
+    }
+#endif
+    if (gunesVar) {
       vec2 r = rast2() - 0.5;
       vec3 s = normalize(gunesYon + 0.012 * (r.x * normalize(cross(gunesYon, vec3(0.0, 1.0, 0.0))) + r.y * vec3(0.0, 1.0, 0.0)));
       float c = dot(n, s);
-      if (c > 0.0 && acik(o, s, 1e4)) L += T * gunesIsik * c / PI_;
+      if (c > 0.0 && acik(o, s, 1e4)) L += agir * T * gunesIsik * c / PI_;
     }
-    if (pencereSayisi > 0) {
+    if (camVar) {
       int i = min(int(rast() * float(pencereSayisi)), pencereSayisi - 1);
       vec2 r = rast2();
       vec3 s = normalize(pKose[i] + pU[i] * r.x + pV[i] * r.y - o);
       float c = dot(n, s);
+#ifdef DIS
+      if (s.y < 0.002) c = 0.0; // aşağıda gökyüzü değil bahçe var, onu sekme bulur
+#endif
       if (c > 0.0 && acik(o, s, 1e4)) {
         float q = pencereOlasiligi(o, s), k = c / PI_;
+        #ifdef GEZI
+        if (q > 0.0) L += agir * T * k * gokIsik(s) * q / (q * q + k * k);
+#else
         if (q > 0.0) L += T * k * gok(o, s) * q / (q * q + k * k);
+#endif
       }
     }
     if (lIsik.x > 0.0) {
@@ -337,7 +407,11 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
       if (c > 0.0 && cl > 0.0 && acik(o, v, u - 0.03)) L += T * lIsik * c * cl * length(cross(lU, lV)) / (PI_ * max(u * u, 0.02));
     }
 #ifdef DIS
+#ifdef GEZI
+    if (lambaVar) {
+#else
     if (lambaSayisi > 0) { // yakın lamba daha sık seçilir
+#endif
       float top = 0.0;
       for (int i = 0; i < lambaSayisi; i++) { vec3 v = lambaYer[i] - o; if (v.y > 0.05) top += 1.0 / dot(v, v); }
       if (top > 0.0) {
@@ -349,7 +423,7 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
         vec2 q = (rast2() - 0.5) * 0.6;
         vec3 v = lambaYer[s] + vec3(q.x, 0.0, q.y) - o; float u = length(v); v /= u;
         float c = dot(n, v);
-        if (c > 0.0 && v.y > 0.0 && acik(o, v, u - 0.05)) L += T * lambaIsik * c * v.y * 0.36 / (PI_ * max(u * u, 0.02)) * top / ag;
+        if (c > 0.0 && v.y > 0.0 && acik(o, v, u - 0.05)) L += agir * T * lambaIsik * c * v.y * 0.36 / (PI_ * max(u * u, 0.02)) * top / ag;
       }
     }
 #endif
@@ -438,7 +512,8 @@ layout(location = 1) out vec4 oRenk;
 layout(location = 2) out vec4 oNormal;
 uniform sampler2D isik, renk, normal_, gIsik, gRenk, gNormal;
 uniform vec2 boyut, tanGoz, eTan; uniform float kayma, eKayma, ornek; uniform int gecmis;
-uniform mat3 kameraYon, eYon; uniform vec3 kameraYer, eYer;
+uniform mat3 kameraYon, eYon; uniform vec3 kameraYer, eYer; uniform float gecmisTavan;
+${KAPI_ORTAK}${KAPI_ESKI}
 float par(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 isin(vec2 p, vec2 tg, float ky) { return normalize(vec3((p / boyut * 2.0 - 1.0) * tg + vec2(0.0, ky), -1.0)); }
 void main() {
@@ -447,7 +522,9 @@ void main() {
   oIsik = vec4(c.rgb, ornek); oRenk = r; oNormal = nn;
   float boy = length(nn.xyz);
   if (gecmis == 0 || boy < 0.05) return;
-  vec3 n = nn.xyz / boy, P = kameraYer + kameraYon * isin(gl_FragCoord.xy, tanGoz, kayma) * r.a, v = transpose(eYon) * (P - eYer);
+  vec3 n = nn.xyz / boy, P = kameraYer + kameraYon * isin(gl_FragCoord.xy, tanGoz, kayma) * r.a;
+  eskiYer(P, n);
+  vec3 v = transpose(eYon) * (P - eYer);
   if (v.z > -1e-3) return;
   vec2 k = ((v.xy / -v.z - vec2(0.0, eKayma)) / eTan * 0.5 + 0.5) * boyut - 0.5;
   ivec2 t = ivec2(floor(k)); vec2 f = k - vec2(t);
@@ -469,14 +546,14 @@ void main() {
   for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
     ivec2 q = clamp(p + ivec2(x, y), ivec2(0), son);
     if (abs(x) < 2 && abs(y) < 2) { vec3 a = texelFetch(renk, q, 0).rgb; az = min(az, a); cok = max(cok, a); }
-    if (dot(texelFetch(normal_, q, 0).xyz, n) < 0.85) continue;
+    if (dot(texelFetch(normal_, q, 0).xyz, nn.xyz / boy) < 0.85) continue;
     float l = par(texelFetch(isik, q, 0).rgb); o1 += l; o2 += l * l; on += 1.0;
   }
   if (on > 6.0) {
     o1 /= on; float s = sqrt(max(o2 / on - o1 * o1, 0.0)), h = par(hI.rgb);
     hI.rgb *= clamp(h, o1 - 2.0 * s, o1 + 2.0 * s) / max(h, 1e-4);
   }
-  float N = min(hI.a, float(${GECMIS}) - ornek), w = ornek / (N + ornek);
+  float N = min(hI.a, gecmisTavan - ornek), w = ornek / (N + ornek);
   oIsik = vec4(mix(hI.rgb, c.rgb, w), N + ornek);
   oRenk.rgb = mix(clamp(hR, az, cok), r.rgb, max(w, 0.2)); // kenar ve dokular da yumuşar
 }`;
@@ -488,6 +565,7 @@ layout(location = 0) out vec4 o;
 uniform sampler2D simdi, eski, renk; uniform int gecmis, adim;
 uniform vec2 boyut, tanGoz, eTan; uniform float kayma, eKayma;
 uniform mat3 kameraYon, eYon; uniform vec3 kameraYer, eYer;
+${KAPI_ORTAK}${KAPI_ESKI}
 vec3 kubik(vec2 k) { // Catmull-Rom: geçmiş her karede biraz daha bulanmasın
   vec2 m = floor(k - 0.5) + 0.5, f = k - m;
   vec2 a = f * (-0.5 + f * (1.0 - 0.5 * f)), b = 1.0 + f * f * (-2.5 + 1.5 * f), c = f * (0.5 + f * (2.0 - 1.5 * f)), e = f * f * (-0.5 + 0.5 * f), bc = b + c;
@@ -507,7 +585,9 @@ void main() {
     float a = texelFetch(renk, q, 0).a; if (a < u) { u = a; yer = vec2(q) + 0.5; } // kenarda öndeki yüzeyin hareketi
     vec3 r = texelFetch(simdi, q, 0).rgb; t1 += r; t2 += r * r;
   }
-  vec3 P = kameraYer + kameraYon * normalize(vec3((yer / boyut * 2.0 - 1.0) * tanGoz + vec2(0.0, kayma), -1.0)) * u, v = transpose(eYon) * (P - eYer);
+  vec3 P = kameraYer + kameraYon * normalize(vec3((yer / boyut * 2.0 - 1.0) * tanGoz + vec2(0.0, kayma), -1.0)) * u, bos = vec3(0.0);
+  eskiYer(P, bos);
+  vec3 v = transpose(eYon) * (P - eYer);
   if (v.z > -1e-3) return;
   vec2 k = ((v.xy / -v.z - vec2(0.0, eKayma)) / eTan * 0.5 + 0.5) * boyut + gl_FragCoord.xy - yer;
   if (any(lessThan(k, vec2(0.0))) || any(greaterThan(k, boyut))) return;
@@ -584,12 +664,19 @@ class OdaRenderi {
     this.izleDis = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: TEPE, fragmentShader: IZLE, depthTest: false, depthWrite: false, defines: { DIS: 1 }, uniforms: this.izle.uniforms,
     });
+    // Kesintisiz gezi: dış sürüm + camlardan ışık örnekleme + açılan kapılar
+    const D4 = () => Array.from({ length: KAPI }, () => new THREE.Vector4());
+    Object.assign(this.izle.uniforms, { kapiSayisi: { value: 0 }, kapiYer: { value: D4() }, kapiOlcu: { value: D4() }, kapiAci: { value: D4() }, kapiEski: { value: D4() }, icerde: { value: 0 } });
+    this.izleGezi = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: TEPE, fragmentShader: IZLE, depthTest: false, depthWrite: false, defines: { DIS: 1, GEZI: 1 }, uniforms: this.izle.uniforms,
+    });
     this.izleyici = this.izle;
     this.arit = program(ARIT, { isik: null, renk: null, normal_: null, adim: 1, kenar: 0, gren: 1, zamanli: 0, kayma: 0, tanGoz: V2(), boyut: V2(), kameraYon: new THREE.Matrix3() });
     this.zaman = program(ZAMAN, { isik: null, renk: null, normal_: null, gIsik: null, gRenk: null, gNormal: null, boyut: V2(), tanGoz: V2(), eTan: V2(), kayma: 0, eKayma: 0,
-      ornek: 1, gecmis: 0, kameraYon: new THREE.Matrix3(), eYon: new THREE.Matrix3(), kameraYer: V(), eYer: V() });
+      ornek: 1, gecmis: 0, gecmisTavan: GECMIS, kameraYon: new THREE.Matrix3(), eYon: new THREE.Matrix3(), kameraYer: V(), eYer: V() });
     this.yumusat = program(YUMUSAT, { simdi: null, eski: null, renk: null, gecmis: 0, adim: 0, boyut: V2(), tanGoz: V2(), eTan: V2(), kayma: 0, eKayma: 0,
       kameraYon: new THREE.Matrix3(), eYon: new THREE.Matrix3(), kameraYer: V(), eYer: V() });
+    for (const a of ['kapiSayisi', 'kapiYer', 'kapiOlcu', 'kapiAci', 'kapiEski']) this.zaman.uniforms[a] = this.yumusat.uniforms[a] = this.izle.uniforms[a];
     this.goster_ = program(GOSTER, { isik: null, renk: null, poz: 1, olcum: 0 });
     this.olcumHedefi = new THREE.WebGLRenderTarget(64, 36, { type: THREE.FloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
 
@@ -629,10 +716,12 @@ class OdaRenderi {
   }
 
   // Dış görüntünün yapısı: subasman, çatı örtüsü ve cam eklenir, odaya bakmayan duvar ve döşeme yüzleri cephe boyası olur
-  disYapiKur(odalar) {
-    const v = this.veri;
+  // gezi: açılan kanatlar (kapilar) yapıdan çıkar, yerlerine eşik konur
+  disYapiKur(odalar, kapilar = []) {
+    const v = this.veri, anahtar = (p) => JSON.stringify([p.dis, p.z0]), cikan = new Set(kapilar.map(anahtar));
     const y = ucgenle([
-      ...v.parcalar.map((p) => ({ m: p.cati ? 'cati' : p.m, geo: geometri(p) })),
+      ...kapilar.map((k) => ({ m: 'mermer', geo: esik(k) })),
+      ...v.parcalar.filter((p) => !(p.m === 'kapi' && cikan.has(anahtar(p)))).map((p) => ({ m: p.cati ? 'cati' : p.m, geo: geometri(p) })),
       ...v.temel.map((p) => ({ m: p.m, geo: geometri(p) })),
       ...v.camlar.map((p) => ({ m: 'cam', geo: planGeometrisi(p) })),
     ]);
@@ -655,15 +744,118 @@ class OdaRenderi {
     return y;
   }
 
+  // Kesintisiz gezi bütün evi tek sahnede kurar: bütün odaların eşyası, penceresiz yerlerin (akşam hepsinin) tavan ışığı
+  geziKur(i, ayar) {
+    const g = i.gezi, dis = this.oda.dis, u = this.izle.uniforms, eskiYapi = this.disYapi;
+    this.izleyici = this.izleGezi;
+    this.karoOrani = Math.min(this.karoOrani, 0.03); // bütün ev tek odadan pahalıdır
+    this.disYapi = this.disYapiKur(dis.odalar, g.kapilar);
+    this.mobilya = null;
+    this.agacKur(this.oda.mobilya ?? [], 2.7);
+    this.icYuzler(this.disYapi);
+    const lambalar = dis.odalar.filter((o) => ayar.aksam || !this.odaCamlari(o).length).slice(0, LAMBA).map((o) => {
+      const [x, y] = this.lambaYeri(o.halkalar), v = this.tavanBul(x, o.zemin + 1.95, -y);
+      return [x, (v && v.distance < 4 ? o.zemin + 1.95 + v.distance : o.tavan) - 0.03, -y];
+    });
+    this.mobilya = null;
+    this.agacKur(this.oda.mobilya ?? [], 2.7, lambalar, g.kapilar);
+    this.disYapi = eskiYapi; // dış cephe görüntüsünde kapılar kapalıdır
+    this.mobilya = null;
+    lambalar.forEach((l, k) => u.lambaYer.value[k].set(...l));
+    u.lambaSayisi.value = lambalar.length;
+    if (ayar.aksam) u.lambaIsik.value.set(24, 21, 17); else u.lambaIsik.value.set(14, 12.6, 10.6);
+    u.sekme.value = 5;
+    u.kapiSayisi.value = g.kapilar.length;
+    g.kapilar.forEach((k, n) => {
+      u.kapiYer.value[n].set(k.x, k.z0, -k.y, k.en);
+      u.kapiOlcu.value[n].set(k.z1 - k.z0, k.kal, 0, 0);
+      u.kapiAci.value[n].set(Math.cos(k.aci), Math.sin(k.aci), Math.cos(k.aci), Math.sin(k.aci));
+      u.kapiEski.value[n].copy(u.kapiAci.value[n]);
+    });
+    this.evCamlari = this.camlar.map((c) => {
+      let en = [c.dis[0], c.dis[1]], boy = 0;
+      c.dis.forEach((p, k) => { const q = c.dis[(k + 1) % c.dis.length], b = Math.hypot(q[0] - p[0], q[1] - p[1]); if (b > boy) { boy = b; en = [p, q]; } });
+      return { en, x: (en[0][0] + en[1][0]) / 2, y: (en[0][1] + en[1][1]) / 2, z0: c.z0, z1: c.z1, alan: boy * (c.z1 - c.z0) };
+    });
+    this.goz.fov = 76;
+    this.kaydirma = false;
+  }
+
+  // Merdiven kovası ve kapı aralığı gibi odalara değmeyen ama evin içinde kalan yüzler cephe boyası olmaz: dört yanı kapalıysa içeridedir
+  icYuzler(y) {
+    const cephe = MALZEME.indexOf('cephe'), duvar = MALZEME.indexOf('duvar');
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), o = new THREE.Vector3(), isin = new THREE.Ray();
+    for (let i = 0; i < y.malzeme.length; i += 3) {
+      if (y.malzeme[i] !== cephe) continue;
+      a.fromArray(y.konum, 3 * i); b.fromArray(y.konum, 3 * i + 3); c.fromArray(y.konum, 3 * i + 6);
+      o.copy(a).add(b).add(c).divideScalar(3);
+      const n = b.sub(a).cross(c.sub(a)).normalize();
+      isin.origin.copy(o).addScaledVector(n, 0.03);
+      const kapali = (x, yy, z) => { isin.direction.set(x, yy, z).normalize(); return !!this.agac.raycastFirst(isin, THREE.DoubleSide); };
+      let kacan = kapali(0.01, 1, 0.02) ? 0 : 3;
+      for (let k = 0; k < 12 && kacan < 3; k++) if (!kapali(Math.cos(k * Math.PI / 6 + 0.1), 0.06, Math.sin(k * Math.PI / 6 + 0.1))) kacan++;
+      if (kacan < 3) y.malzeme.fill(duvar, i, i + 3); // açık kapıdan bir iki ışın kaçabilir
+    }
+  }
+
+  // Kesintisiz gezide kamera, açılan kapılar ve kameraya yakın camlar her karede yenilenir. k: [x, y, z, aci, egim, icerde]
+  geziKaresi(k, acilar) {
+    const u = this.izle.uniforms;
+    Object.assign(this.goz, { x: k[0], y: k[1], z: k[2], aci: k[3], egim: k[4] });
+    this.icerde = !!k[5]; u.icerde.value = k[5];
+    let oynar = false;
+    acilar.forEach((a, n) => {
+      const v = u.kapiAci.value[n], c = Math.cos(a), s = Math.sin(a);
+      if (Math.abs(v.x - c) + Math.abs(v.y - s) > 1e-5) oynar = true;
+      v.x = c; v.y = s;
+    });
+    this.kanatlariDondur(acilar);
+    this.kapiDurgun = oynar ? 0 : (this.kapiDurgun ?? 0) + 1; // açılan kapıdan giren ışık değişir: eski ışık çabuk unutulur
+    this.zaman.uniforms.gecmisTavan.value = Math.min(GECMIS, 12 + 6 * this.kapiDurgun);
+    const taban = k[2] - 1.55, oda = this.oda.dis.odalar.reduce((e, o) => (Math.abs(o.zemin - taban) < Math.abs(e.zemin - taban) ? o : e));
+    u.katKotu.value = oda.zemin;
+    const camlar = this.evCamlari.filter((c) => c.z1 > k[2] - 1.9 && c.z0 < k[2] + 1.3)
+      .map((c) => [c.alan / (0.6 + (c.x - k[0]) ** 2 + (c.y - k[1]) ** 2), c]).sort((a, b) => b[0] - a[0]).slice(0, 6);
+    u.pencereSayisi.value = camlar.length;
+    camlar.forEach(([, c], i) => {
+      const [p, q] = c.en;
+      u.pKose.value[i].set(p[0], c.z0, -p[1]); u.pU.value[i].set(q[0] - p[0], 0, -(q[1] - p[1])); u.pV.value[i].set(0, c.z1 - c.z0, 0);
+    });
+  }
+
+  // Dönen kanatların köşeleri taşınır; ağacın kutuları yeniden hesaplanır, dallanması değişmez
+  kanatlariDondur(acilar) {
+    const yer = this.agac.geometry.attributes.position;
+    let oynadi = false;
+    this.kanatlar.forEach((v, n) => {
+      if (Math.abs(v.aci - acilar[n]) < 1e-5) return; // ilk karede NaN: hepsi yerine konur
+      v.aci = acilar[n]; oynadi = true;
+      const c = Math.cos(v.aci), s = Math.sin(v.aci);
+      for (let i = 0; i < v.konum.length; i += 3) {
+        const x = v.konum[i], z = v.konum[i + 2];
+        yer.setXYZ(v.ilk + i / 3, v.k.x + x * c - z * s, v.k.z0 + v.konum[i + 1], -v.k.y - x * s - z * c);
+      }
+    });
+    if (!oynadi) return;
+    this.agac.refit();
+    this.izle.uniforms.bvh.value.updateFrom(this.agac);
+  }
+
   // Yapı + mobilyanın üçgenleri tek ışın ağacına dizilir
-  agacKur(mobilya, tavan, lambalar = []) {
-    const dis = this.oda.dis, metin = JSON.stringify([!!dis, mobilya, lambalar]);
+  agacKur(mobilya, tavan, lambalar = [], kapilar = []) {
+    const dis = this.oda.dis, metin = JSON.stringify([!!dis, mobilya, lambalar, kapilar]);
     if (metin === this.mobilya) return;
     this.mobilya = metin;
     if (dis) this.disYapi ??= this.disYapiKur(dis.odalar);
     const yapi = dis ? this.disYapi : this.yapi;
+    const kanatlar = kapilar.map((k) => ucgenle(kanat(k)));
     const e = ucgenle([...mobilyaParcalari(mobilya, tavan), ...lambalar.map(([x, y, z]) => ({ m: 'isik', geo: new THREE.BoxGeometry(0.6, 0.02, 0.6).translate(x, y + 0.012, z) }))]);
-    const birlestir = (a) => { const s = new Float32Array(yapi[a].length + e[a].length); s.set(yapi[a]); s.set(e[a], yapi[a].length); return s; };
+    kanatlar.forEach((k) => k.normal.fill(0)); // dönerken yenilenmesin: üçgenin kendi normali kullanılır
+    const birlestir = (a) => {
+      const l = [yapi[a], e[a], ...kanatlar.map((k) => k[a])], s = new Float32Array(l.reduce((t, x) => t + x.length, 0));
+      l.reduce((t, x) => { s.set(x, t); return t + x.length; }, 0);
+      return s;
+    };
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(birlestir('konum'), 3));
     const u = this.izle.uniforms;
@@ -671,6 +863,8 @@ class OdaRenderi {
     u.bvh.value.updateFrom(this.agac);
     u.normaller.value.updateFrom(new THREE.BufferAttribute(birlestir('normal'), 3));
     u.malzemeler.value.updateFrom(new THREE.BufferAttribute(birlestir('malzeme'), 1));
+    let ilk = yapi.malzeme.length + e.malzeme.length;
+    this.kanatlar = kapilar.map((k, i) => { const v = { k, konum: kanatlar[i].konum, ilk, aci: NaN }; ilk += kanatlar[i].malzeme.length; return v; });
     this.yapiKose = yapi.malzeme.length;
     this.ucgenSayisi = geo.attributes.position.count / 3;
     this.hazir = true;
@@ -682,6 +876,7 @@ class OdaRenderi {
     this.oda = oda;
     this.odaMetni = odaMetni; this.ayarMetni = ayarMetni;
     this.izleyici = oda.dis ? this.izleDis : this.izle;
+    this.aksam = a.aksam; this.icerde = false; u.kapiSayisi.value = 0; this.zaman.uniforms.gecmisTavan.value = GECMIS;
     u.kumasRenk.value = vektor(a.kumas);
     u.dolapRenk.value = vektor(a.dolap);
     u.duvarRenk.value = vektor(a.duvar);
@@ -697,17 +892,7 @@ class OdaRenderi {
     u.katKotu.value = oda.zemin;
 
     // Odanın camları: gökyüzü ışığı bunlardan örneklenir; güneş en büyüğünden girer
-    const dis = oda.halkalar[0];
-    const camlar = [];
-    for (const c of this.camlar) {
-      if (c.z1 < oda.zemin || c.z0 > oda.tavan) continue;
-      const m = c.dis.reduce((t, p) => [t[0] + p[0] / c.dis.length, t[1] + p[1] / c.dis.length], [0, 0]);
-      const uzak = Math.min(...dis.map((p, i) => parcayaUzaklik(m, p, dis[(i + 1) % dis.length])));
-      if (uzak > 0.6) continue;
-      let en = [c.dis[0], c.dis[1]], boy = 0;
-      c.dis.forEach((p, i) => { const q = c.dis[(i + 1) % c.dis.length], b = Math.hypot(q[0] - p[0], q[1] - p[1]); if (b > boy) { boy = b; en = [p, q]; } });
-      camlar.push({ en, boy, m, z0: c.z0, z1: c.z1, alan: boy * (c.z1 - c.z0) });
-    }
+    const dis = oda.halkalar[0], camlar = this.odaCamlari(oda);
     camlar.sort((x, y) => y.alan - x.alan);
     u.pencereSayisi.value = Math.min(camlar.length, PENCERE);
     camlar.slice(0, PENCERE).forEach((c, i) => {
@@ -742,6 +927,21 @@ class OdaRenderi {
     dis.forEach((p, i) => { const q = dis[(i + 1) % dis.length], b = Math.hypot(q[0] - p[0], q[1] - p[1]); if (b > uzun) { uzun = b; u.parkeYon.value.set((q[0] - p[0]) / b, (q[1] - p[1]) / b); } });
     this.pozBekliyor = true;
     this.sifirla();
+  }
+
+  odaCamlari(oda) {
+    const dis = oda.halkalar[0];
+    const camlar = [];
+    for (const c of this.camlar) {
+      if (c.z1 < oda.zemin || c.z0 > oda.tavan) continue;
+      const m = c.dis.reduce((t, p) => [t[0] + p[0] / c.dis.length, t[1] + p[1] / c.dis.length], [0, 0]);
+      const uzak = Math.min(...dis.map((p, i) => parcayaUzaklik(m, p, dis[(i + 1) % dis.length])));
+      if (uzak > 0.6) continue;
+      let en = [c.dis[0], c.dis[1]], boy = 0;
+      c.dis.forEach((p, i) => { const q = c.dis[(i + 1) % c.dis.length], b = Math.hypot(q[0] - p[0], q[1] - p[1]); if (b > boy) { boy = b; en = [p, q]; } });
+      camlar.push({ en, boy, m, z0: c.z0, z1: c.z1, alan: boy * (c.z1 - c.z0) });
+    }
+    return camlar;
   }
 
   // Dış cephe: güneş yönü kullanıcıdan gelir; akşam odaların tavan ışıkları yanar
@@ -915,15 +1115,16 @@ class OdaRenderi {
   sonrakiIs() {
     const is = this.is, i = is.isler[++is.sira];
     if (!i) return this.isBitir();
-    if (is.oda !== i.no) {
+    if (is.oda !== i.no || i.gezi || is.gezdi) {
       const o = is.odalar[is.oda = i.no];
       this.odaKur(JSON.stringify(o.oda), JSON.stringify(o.ayar));
       this.goz.fov = o.fov;
+      if (is.gezdi = !!i.gezi) this.geziKur(i, o.ayar);
     }
     is.kare = 0;
     if (is.tur === 'resim') { this.pozBekliyor = true; return this.kareyeKoy(is.n); }
     // Kamera bakışa göre yatayla görüntü kaydırma arasında geçerse kare sıçrar: çekim boyunca biri kullanılır
-    this.kaydirma = i.kareler.every((k) => Math.abs(k[3]) < 0.3);
+    if (!i.gezi) this.kaydirma = i.kareler.every((k) => Math.abs(k[3]) < 0.3);
     // Poz çekim boyunca yumuşak değişsin: önce yol üstündeki birkaç yerde ölçülür
     const olcum = Math.max(2, Math.ceil(i.kareler.length / 48) + 1);
     is.pozlar = [];
@@ -940,7 +1141,8 @@ class OdaRenderi {
 
   kareyeKoy(n, oran = 1) {
     const is = this.is;
-    this.yerles(...is.isler[is.sira].kareler[is.kare]);
+    const i = is.isler[is.sira], k = i.kareler[is.kare];
+    if (i.gezi) this.geziKaresi(k, i.gezi.acilar[is.kare]); else this.yerles(...k);
     this.son = { w: Math.round(is.w * oran), h: Math.round(is.h * oran), n };
     this.kip = is.tur === 'video' ? 'video' : 'render';
     this.bekleyen = true;
@@ -980,14 +1182,15 @@ class OdaRenderi {
     const { tuval, w, h, kare, yazi, yazici } = this.is, c = tuval.getContext('2d'), sinir = (v) => Math.max(0, Math.min(1, v));
     c.globalAlpha = 1;
     c.drawImage(this.tuval, 0, 0, w, h);
-    const gorunen = yazi && i.yazi ? sinir((kare - 8) / 10) * sinir((76 - kare) / 14) : 0;
+    const y = i.yazilar ? i.yazilar.findLast((v) => v.kare <= kare) : { kare: 0, yazi: i.yazi }, gecen = kare - (y?.kare ?? 0);
+    const gorunen = yazi && y ? sinir((gecen - 8) / 10) * sinir((76 - gecen) / 14) : 0;
     if (gorunen > 0) {
       c.globalAlpha = gorunen;
       c.font = `600 ${Math.round(h * 0.042)}px "Segoe UI", Arial, sans-serif`;
       c.textBaseline = 'alphabetic';
       c.shadowColor = 'rgba(0,0,0,0.75)'; c.shadowBlur = h * 0.014;
       c.fillStyle = '#fff';
-      c.fillText(i.yazi, h * 0.07, h * 0.92, w - h * 0.14);
+      c.fillText(y.yazi, h * 0.07, h * 0.92, w - h * 0.14);
       c.shadowBlur = 0; c.shadowColor = 'transparent';
     }
     const koyu = 1 - Math.min(sinir((kare + 1) / 10), sinir((i.kareler.length - kare) / 10));
@@ -1058,6 +1261,7 @@ class OdaRenderi {
     this.kareler = [simdi, yeni, eski];
     for (const [e, k] of [['eTan', 'tanGoz'], ['eYon', 'kameraYon'], ['eYer', 'kameraYer']]) z[e].value.copy(z[k].value);
     z.eKayma.value = z.kayma.value;
+    this.izle.uniforms.kapiAci.value.forEach((v, n) => this.izle.uniforms.kapiEski.value[n].copy(v));
     this.gecmisVar = true;
   }
 
@@ -1073,6 +1277,8 @@ class OdaRenderi {
 
   hedefKur(w, h) {
     if (this.w === w && this.h === h) return;
+    // Dilim orandır: küçük görüntüde büyüyen oran büyükte saniyeler sürer, Windows 2 sn'yi aşan çizimi yarıda keser
+    if (this.w) this.karoOrani = Math.max(0.005, this.karoOrani * Math.min(1, this.w * this.h / (w * h)));
     for (const r of [...(this.birikim ?? []), ...(this.temiz ?? [])]) r.dispose();
     const ortak = { depthBuffer: false, generateMipmaps: false, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping };
     const yakin = { ...ortak, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, type: THREE.FloatType };
@@ -1126,7 +1332,7 @@ class OdaRenderi {
       const { cit, bas } = this.citler.shift(), sure = performance.now() - bas;
       gl.deleteSync(cit);
       const [az, cok] = this.kip === 'render' || this.kip === 'video' ? [120, 260] : [70, 160];
-      this.karoOrani = Math.max(0.01, Math.min(1, this.karoOrani * (sure < az ? 1.25 : sure > cok ? 0.75 : 1)));
+      this.karoOrani = Math.max(0.005, Math.min(1, this.karoOrani * (sure < az ? 1.25 : sure > cok ? 0.75 : 1)));
     }
     if (this.citler.length >= 2 || this.is?.yazici?.dolu()) return;
     if (this.kip === 'onizleme' && this.hareketli && !this.bekleyen && performance.now() - this.hareket > 300) this.bekleyen = true;
@@ -1186,11 +1392,17 @@ class OdaRenderi {
 
   // kare: süren karenin biten oranı
   isBildir(kare) {
-    const is = this.is, biten = is.biten + kare, simdi = performance.now();
+    // Çekimlerin karesi eş sürmez (ölçüldü): oda 1, dış cephe 0,2, bütün evin gezisi 1,8
+    const is = this.is, simdi = performance.now();
+    let kalanKare = is.biten + kare, biten = 0, toplam = 0;
+    for (const i of is.isler) {
+      const ag = i.gezi ? 1.8 : is.odalar[i.no].oda.dis ? 0.2 : 1, n = i.kareler.length;
+      biten += ag * Math.min(n, kalanKare); toplam += ag * n; kalanKare = Math.max(0, kalanKare - n);
+    }
     if (!is.basladi) { is.basladi = simdi; is.ilk = biten; }
     const gecen = (simdi - is.basladi) / 1000, yapilan = biten - is.ilk;
-    this.bildir({ durum: 'render', oran: biten / is.toplam, is: `${is.sira + 1} / ${is.isler.length} · ${is.isler[is.sira].yazi}`,
-      ...(yapilan > (is.tur === 'video' ? 5 : 0.2) ? { kalan: gecen / yapilan * (is.toplam - biten) } : {}) });
+    this.bildir({ durum: 'render', oran: biten / toplam, is: `${is.sira + 1} / ${is.isler.length} · ${is.isler[is.sira].yazi}`,
+      ...(yapilan > (is.tur === 'video' ? 3 : 0.2) ? { kalan: gecen / yapilan * (toplam - biten) } : {}) });
   }
 
   // Poz odanın ortanca aydınlığından bulunur (gökyüzü katılmaz); açık renkli yüzeyler patlamasın diye üstten sınırlanır
@@ -1207,7 +1419,7 @@ class OdaRenderi {
     l.sort((x, y) => x - y);
     const dilim = (o) => Math.max(Math.exp(l[Math.floor((l.length - 1) * o)]), 1e-3);
     this.poz = l.length ? Math.min(0.46 / dilim(0.5), 1.0 / dilim(0.85)) : 1;
-    if (this.oda.dis && this.izle.uniforms.lambaSayisi.value) this.poz *= 0.3; // akşam karanlık kalsın, pencereler parlasın
+    if (this.oda.dis && this.aksam && !this.icerde) this.poz *= 0.3; // akşam karanlık kalsın, pencereler parlasın
   }
 
   // kaynak_: videoda geçmişle birleştirilmiş kare
@@ -1269,6 +1481,22 @@ function ucgenle(parcalar) {
 }
 
 const geometri = (p) => (p.kesit ? kesitGeometrisi(p) : planGeometrisi(p));
+
+// Kapı kanadı menteşeye göre: x menteşeden dışarı, y yukarı, z kalınlık; iki yüzünde kol
+function kanat(k) {
+  const kutu = (m, x0, x1, y0, y1, z0, z1) => ({ m, geo: new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) });
+  const z = k.kal / 2, u = k.en;
+  return [kutu('kapi', 0, u, 0, k.z1 - k.z0, -z, z), ...[1, -1].flatMap((y) => {
+    const b = (x0, x1, y0, y1, a, c) => kutu('metal', x0, x1, y0, y1, Math.min(y * a, y * c), Math.max(y * a, y * c));
+    return [b(u - 0.085, u - 0.045, 0.94, 1.1, z, z + 0.006), b(u - 0.073, u - 0.057, 1.032, 1.048, z, z + 0.05), b(u - 0.185, u - 0.057, 1.031, 1.049, z + 0.038, z + 0.052)];
+  })];
+}
+
+// Açılan kapının altındaki eşik: kanadın poligonu duvar kalınlığınca genişler
+function esik(k) {
+  const c = Math.cos(k.aci), s = Math.sin(k.aci), p = (u, w) => [k.x + c * u - s * w, k.y + s * u + c * w];
+  return planGeometrisi({ dis: [p(0, -0.1), p(k.en, -0.1), p(k.en, 0.1), p(0, 0.1)], z0: k.z0 - 0.02, z1: k.z0 + 0.008 });
+}
 
 // Halkaların içindeyse sınıra uzaklık, dışındaysa -1
 function sinirda(halkalar, p) {

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 import { mobilyaParcalari } from './mobilya3d.js?v=3';
+import { indir, videoYazici, zipYap } from './dosya3d.js?v=1';
 
 const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tezgah_fayansi', 'supurgelik', 'kapi', 'dograma', 'metal', 'mermer', 'sap',
   // mobilya (mobilya3d.js)
@@ -16,6 +17,8 @@ const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tez
 const PENCERE = 8; // gökyüzü ışığı doğrudan örneklenen en çok cam sayısı
 const LAMBA = 32; // akşam dış görüntüde ışığı yanan en çok oda
 const ONIZLEME_ORNEK = 160;
+const VIDEO_HIZ = 24; // saniyedeki kare; render_oda.dart geziHizi ile aynı olmalı
+const GECMIS = 96; // videoda bir pikselin önceki karelerden taşıdığı en çok örnek
 
 const TEPE = /* glsl */`
 out vec2 vUv;
@@ -377,7 +380,7 @@ const ARIT = /* glsl */`
 precision highp float; precision highp sampler2D;
 layout(location = 0) out vec4 o;
 uniform sampler2D isik, renk, normal_;
-uniform int adim, kenar; uniform float gren, kayma; uniform vec2 tanGoz, boyut;
+uniform int adim, kenar, zamanli; uniform float gren, kayma; uniform vec2 tanGoz, boyut;
 float par(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 yer(ivec2 p, float u) { vec2 k = (vec2(p) + 0.5) / boyut * 2.0 - 1.0; return normalize(vec3(k * tanGoz + vec2(0.0, kayma), -1.0)) * u; }
 uniform mat3 kameraYon;
@@ -386,6 +389,7 @@ void main() {
   vec4 m = texelFetch(isik, p, 0); vec3 n = texelFetch(normal_, p, 0).xyz;
   float boyN = length(n);
   if (boyN < 0.05) { o = m; return; }
+  float grn = zamanli == 1 ? max(0.05, 3.2 / sqrt(max(m.a, 1.0))) * gren : gren; // videoda örnek sayısı pikselden piksele değişir (m.a)
   // Köşeye denk gelen pikselin normali iki yüzün ortalamasıdır: iki yandan da ışık alır, yoksa grenli kalır
   // Son geçiş: gökyüzüne değmeyen kenar pikseli, çevresinin ortalamasını alır;
   // düz pikseller ağır basar, ince ve kıvrık parçada (boru, musluk) hepsi kenar olsa da gren kalmaz
@@ -397,7 +401,7 @@ void main() {
       float b = length(nr);
       if (b > 0.05) t += vec4(texelFetch(isik, r, 0).rgb, 1.0) * (pow(b, 16.0) + 0.002) * max(dot(nr, n), 0.0) / float(1 + x * x + y * y);
     }
-    if (t.a > 0.0) { o = vec4(t.rgb / t.a, 1.0); return; }
+    if (t.a > 0.0) { o = vec4(t.rgb / t.a, m.a); return; }
   }
   float us = boyN > 0.995 ? 48.0 : boyN > 0.97 ? 10.0 : 3.0, pay = boyN > 0.97 ? 1.0 : 6.0;
   n /= boyN;
@@ -420,10 +424,95 @@ void main() {
     float w = K[abs(x)] * K[abs(y)] / (K[0] * K[0]);
     w *= pow(max(dot(n, nr), 0.0), us);
     w *= exp(-abs(dot(nk, yer(r, texelFetch(renk, r, 0).a) - q)) / (pay * (0.01 + 0.004 * u)));
-    w *= exp(-abs(par(c) - lm) / (gren * (0.05 + lm)));
+    w *= exp(-abs(par(c) - lm) / (grn * (0.05 + lm)));
     top += c * w; ag += w;
   }
-  o = vec4(top / ag, 1.0);
+  o = vec4(top / ag, m.a);
+}`;
+
+// Video: önceki karelerde biriken ışık yeni kameraya taşınır; böylece kare başına birkaç örnek yeter ve görüntü titremez
+const ZAMAN = /* glsl */`
+precision highp float; precision highp sampler2D;
+layout(location = 0) out vec4 oIsik; // a: birikmiş örnek
+layout(location = 1) out vec4 oRenk;
+layout(location = 2) out vec4 oNormal;
+uniform sampler2D isik, renk, normal_, gIsik, gRenk, gNormal;
+uniform vec2 boyut, tanGoz, eTan; uniform float kayma, eKayma, ornek; uniform int gecmis;
+uniform mat3 kameraYon, eYon; uniform vec3 kameraYer, eYer;
+float par(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 isin(vec2 p, vec2 tg, float ky) { return normalize(vec3((p / boyut * 2.0 - 1.0) * tg + vec2(0.0, ky), -1.0)); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy), son = ivec2(boyut) - 1;
+  vec4 c = texelFetch(isik, p, 0), r = texelFetch(renk, p, 0), nn = texelFetch(normal_, p, 0);
+  oIsik = vec4(c.rgb, ornek); oRenk = r; oNormal = nn;
+  float boy = length(nn.xyz);
+  if (gecmis == 0 || boy < 0.05) return;
+  vec3 n = nn.xyz / boy, P = kameraYer + kameraYon * isin(gl_FragCoord.xy, tanGoz, kayma) * r.a, v = transpose(eYon) * (P - eYer);
+  if (v.z > -1e-3) return;
+  vec2 k = ((v.xy / -v.z - vec2(0.0, eKayma)) / eTan * 0.5 + 0.5) * boyut - 0.5;
+  ivec2 t = ivec2(floor(k)); vec2 f = k - vec2(t);
+  vec4 hI = vec4(0.0); vec3 hR = vec3(0.0); float ag = 0.0;
+  for (int i = 0; i < 4; i++) {
+    ivec2 q = t + ivec2(i & 1, i >> 1);
+    if (q.x < 0 || q.y < 0 || q.x > son.x || q.y > son.y) continue;
+    vec4 gr = texelFetch(gRenk, q, 0); vec3 gn = texelFetch(gNormal, q, 0).xyz;
+    // aynı yüzey mi: normali benzer ve aynı düzlemde
+    if (dot(gn, n) < 0.85 * length(gn) || length(gn) < 0.05) continue;
+    if (abs(dot(n, eYer + eYon * isin(vec2(q) + 0.5, eTan, eKayma) * gr.a - P)) > 0.01 + 0.004 * r.a) continue;
+    float w = ((i & 1) == 1 ? f.x : 1.0 - f.x) * ((i >> 1) == 1 ? f.y : 1.0 - f.y);
+    hI += texelFetch(gIsik, q, 0) * w; hR += gr.rgb * w; ag += w;
+  }
+  if (ag < 0.02) return;
+  hI /= ag; hR /= ag;
+  // Bakışla değişen parıltı geride kalmasın: geçmiş, çevrenin şimdiki aydınlığından çok uzaksa ona yaklaştırılır
+  float o1 = 0.0, o2 = 0.0, on = 0.0; vec3 az = r.rgb, cok = r.rgb;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    ivec2 q = clamp(p + ivec2(x, y), ivec2(0), son);
+    if (abs(x) < 2 && abs(y) < 2) { vec3 a = texelFetch(renk, q, 0).rgb; az = min(az, a); cok = max(cok, a); }
+    if (dot(texelFetch(normal_, q, 0).xyz, n) < 0.85) continue;
+    float l = par(texelFetch(isik, q, 0).rgb); o1 += l; o2 += l * l; on += 1.0;
+  }
+  if (on > 6.0) {
+    o1 /= on; float s = sqrt(max(o2 / on - o1 * o1, 0.0)), h = par(hI.rgb);
+    hI.rgb *= clamp(h, o1 - 2.0 * s, o1 + 2.0 * s) / max(h, 1e-4);
+  }
+  float N = min(hI.a, float(${GECMIS}) - ornek), w = ornek / (N + ornek);
+  oIsik = vec4(mix(hI.rgb, c.rgb, w), N + ornek);
+  oRenk.rgb = mix(clamp(hR, az, cok), r.rgb, max(w, 0.2)); // kenar ve dokular da yumuşar
+}`;
+
+// Video: bitmiş kare önceki karelerle karıştırılır; ince kenarlar tırtıklanmaz ve titremez. adim 1: yalnız kopyalar
+const YUMUSAT = /* glsl */`
+precision highp float; precision highp sampler2D;
+layout(location = 0) out vec4 o;
+uniform sampler2D simdi, eski, renk; uniform int gecmis, adim;
+uniform vec2 boyut, tanGoz, eTan; uniform float kayma, eKayma;
+uniform mat3 kameraYon, eYon; uniform vec3 kameraYer, eYer;
+vec3 kubik(vec2 k) { // Catmull-Rom: geçmiş her karede biraz daha bulanmasın
+  vec2 m = floor(k - 0.5) + 0.5, f = k - m;
+  vec2 a = f * (-0.5 + f * (1.0 - 0.5 * f)), b = 1.0 + f * f * (-2.5 + 1.5 * f), c = f * (0.5 + f * (2.0 - 1.5 * f)), e = f * f * (-0.5 + 0.5 * f), bc = b + c;
+  vec2 p0 = (m - 1.0) / boyut, p1 = (m + c / bc) / boyut, p2 = (m + 2.0) / boyut;
+  vec4 t = vec4(texture(eski, p1).rgb, 1.0) * bc.x * bc.y;
+  t += vec4(texture(eski, vec2(p0.x, p1.y)).rgb, 1.0) * a.x * bc.y + vec4(texture(eski, vec2(p2.x, p1.y)).rgb, 1.0) * e.x * bc.y;
+  t += vec4(texture(eski, vec2(p1.x, p0.y)).rgb, 1.0) * bc.x * a.y + vec4(texture(eski, vec2(p1.x, p2.y)).rgb, 1.0) * bc.x * e.y;
+  return max(t.rgb / t.a, 0.0);
+}
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy), son = ivec2(boyut) - 1;
+  vec3 c = texelFetch(simdi, p, 0).rgb; o = vec4(c, 1.0);
+  if (adim == 1 || gecmis == 0) return;
+  float u = 1e5; vec2 yer = gl_FragCoord.xy; vec3 t1 = vec3(0.0), t2 = vec3(0.0);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    ivec2 q = clamp(p + ivec2(x, y), ivec2(0), son);
+    float a = texelFetch(renk, q, 0).a; if (a < u) { u = a; yer = vec2(q) + 0.5; } // kenarda öndeki yüzeyin hareketi
+    vec3 r = texelFetch(simdi, q, 0).rgb; t1 += r; t2 += r * r;
+  }
+  vec3 P = kameraYer + kameraYon * normalize(vec3((yer / boyut * 2.0 - 1.0) * tanGoz + vec2(0.0, kayma), -1.0)) * u, v = transpose(eYon) * (P - eYer);
+  if (v.z > -1e-3) return;
+  vec2 k = ((v.xy / -v.z - vec2(0.0, eKayma)) / eTan * 0.5 + 0.5) * boyut + gl_FragCoord.xy - yer;
+  if (any(lessThan(k, vec2(0.0))) || any(greaterThan(k, boyut))) return;
+  t1 /= 9.0; vec3 s = sqrt(max(t2 / 9.0 - t1 * t1, 0.0)) * 1.25;
+  o.rgb = mix(clamp(kubik(k), t1 - s, t1 + s), c, 0.1);
 }`;
 
 const GOSTER = /* glsl */`
@@ -449,7 +538,11 @@ const vektor = (r) => { const c = new THREE.Color(r); return new THREE.Vector3(c
 class OdaRenderi {
   constructor(kap, bildir) {
     this.kap = kap;
-    this.bildir = (d) => bildir(JSON.stringify(d));
+    this.bildir = (d) => {
+      if (this.is && (d.durum === 'onizleme' || d.durum === 'hazirlaniyor')) return; // toplu iş sürerken ara durumlar bildirilmez
+      if (d.durum === 'hata') this.isBirak();
+      bildir(JSON.stringify(d));
+    };
     const tuval = document.createElement('canvas');
     tuval.tabIndex = 0;
     Object.assign(tuval.style, { width: '100%', height: '100%', display: 'block', objectFit: 'contain', background: '#111', outline: 'none', cursor: 'grab', touchAction: 'none' });
@@ -492,7 +585,11 @@ class OdaRenderi {
       glslVersion: THREE.GLSL3, vertexShader: TEPE, fragmentShader: IZLE, depthTest: false, depthWrite: false, defines: { DIS: 1 }, uniforms: this.izle.uniforms,
     });
     this.izleyici = this.izle;
-    this.arit = program(ARIT, { isik: null, renk: null, normal_: null, adim: 1, kenar: 0, gren: 1, kayma: 0, tanGoz: V2(), boyut: V2(), kameraYon: new THREE.Matrix3() });
+    this.arit = program(ARIT, { isik: null, renk: null, normal_: null, adim: 1, kenar: 0, gren: 1, zamanli: 0, kayma: 0, tanGoz: V2(), boyut: V2(), kameraYon: new THREE.Matrix3() });
+    this.zaman = program(ZAMAN, { isik: null, renk: null, normal_: null, gIsik: null, gRenk: null, gNormal: null, boyut: V2(), tanGoz: V2(), eTan: V2(), kayma: 0, eKayma: 0,
+      ornek: 1, gecmis: 0, kameraYon: new THREE.Matrix3(), eYon: new THREE.Matrix3(), kameraYer: V(), eYer: V() });
+    this.yumusat = program(YUMUSAT, { simdi: null, eski: null, renk: null, gecmis: 0, adim: 0, boyut: V2(), tanGoz: V2(), eTan: V2(), kayma: 0, eKayma: 0,
+      kameraYon: new THREE.Matrix3(), eYon: new THREE.Matrix3(), kameraYer: V(), eYer: V() });
     this.goster_ = program(GOSTER, { isik: null, renk: null, poz: 1, olcum: 0 });
     this.olcumHedefi = new THREE.WebGLRenderTarget(64, 36, { type: THREE.FloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
 
@@ -502,19 +599,23 @@ class OdaRenderi {
     this.karoOrani = 0.05; // bir seferde çizilen kare oranı; ekran kartının hızına göre ayarlanır
     this.goz = { x: 0, y: 0, z: 1.5, aci: 0, egim: 0, fov: 74 };
     this.kontrolleriBagla();
-    this.gozlem = new ResizeObserver(() => { if (this.kip !== 'render' && this.kip !== 'bitti') this.sifirla(); });
+    this.gozlem = new ResizeObserver(() => { if (!this.is && this.kip !== 'render' && this.kip !== 'bitti') this.sifirla(); });
     this.gozlem.observe(kap);
     this.calisiyor = true;
     this.etkin = true;
     const dongu = () => {
       if (!this.calisiyor) return;
       requestAnimationFrame(dongu);
-      try { this.adim(); } catch (h) {
-        this.calisiyor = false;
-        this.bildir({ durum: 'hata', mesaj: `Render yapılamadı: ${h.message ?? h}` });
-      }
+      this.guvenliAdim();
     };
     requestAnimationFrame(dongu);
+  }
+
+  guvenliAdim() {
+    try { this.adim(); } catch (h) {
+      this.calisiyor = false;
+      this.bildir({ durum: 'hata', mesaj: `Render yapılamadı: ${h.message ?? h}` });
+    }
   }
 
   // Yapının üçgenleri bir kez hazırlanır (iç ve dış ayrı); mobilya odayla birlikte eklenir
@@ -579,6 +680,7 @@ class OdaRenderi {
   odaKur(odaMetni, ayarMetni) {
     const oda = JSON.parse(odaMetni), a = JSON.parse(ayarMetni), u = this.izle.uniforms;
     this.oda = oda;
+    this.odaMetni = odaMetni; this.ayarMetni = ayarMetni;
     this.izleyici = oda.dis ? this.izleDis : this.izle;
     u.kumasRenk.value = vektor(a.kumas);
     u.dolapRenk.value = vektor(a.dolap);
@@ -695,17 +797,19 @@ class OdaRenderi {
     return yer;
   }
 
-  // Oda içinde (x, y) kameranın yeri, aci bakış yönü. Dışarıda (x, y) bakılan nokta, aci kameranın o noktadan yönü, yuk yükselme açısı, uzak uzaklığı.
+  // Oda içinde (x, y) kameranın yeri, aci bakış yönü, yuk eğim (0: varsayılan). Dışarıda (x, y) bakılan nokta, aci kameranın o noktadan yönü, yuk yükselme açısı, uzak uzaklığı.
   bak(x, y, aci, yuk = 0, uzak = 0) {
-    if (this.oda.dis) {
-      this.yorunge = { x, y, z: this.oda.dis.hedefZ, aci, yuk, uzak };
-      this.yorungeyeKoy();
-      this.pozBekliyor = true;
-      return this.sifirla();
-    }
-    this.goz = { ...this.goz, x, y, aci, egim: this.oda.mobilya?.length ? -0.13 : 0, z: Math.min(1.5, (this.oda.tavan - this.oda.zemin) * 0.62) + this.oda.zemin };
+    this.yerles(x, y, aci, yuk, uzak);
     this.pozBekliyor = true;
     this.sifirla();
+  }
+
+  yerles(x, y, aci, yuk = 0, uzak = 0) {
+    if (this.oda.dis) {
+      this.yorunge = { x, y, z: this.oda.dis.hedefZ, aci, yuk, uzak };
+      return this.yorungeyeKoy();
+    }
+    this.goz = { ...this.goz, x, y, aci, egim: yuk || (this.oda.mobilya?.length ? -0.13 : 0), z: Math.min(1.5, (this.oda.tavan - this.oda.zemin) * 0.62) + this.oda.zemin };
   }
 
   // Bina çevresinde dönen kamera; yere ve binanın içine girmez
@@ -727,7 +831,7 @@ class OdaRenderi {
     const t = this.tuval;
     let son = null;
     const oynadi = () => { this.hareket = performance.now(); this.sifirla(); };
-    const kilitli = () => this.kip === 'render' || !this.oda;
+    const kilitli = () => this.kip === 'render' || this.is || !this.oda;
     t.addEventListener('pointerdown', (e) => { if (kilitli()) return; son = [e.clientX, e.clientY]; t.setPointerCapture(e.pointerId); t.focus(); t.style.cursor = 'grabbing'; });
     t.addEventListener('pointermove', (e) => {
       if (!son || kilitli()) return;
@@ -776,14 +880,196 @@ class OdaRenderi {
 
   // Son görüntü: w × h, n örnek; bitince PNG iner
   al(w, h, n, ad) {
-    if (!this.hazir || !this.oda) return;
+    if (!this.hazir || !this.oda || this.is) return;
     this.kip = 'render';
     this.son = { w, h, n, ad };
     this.bekleyen = true;
     this.basladi = performance.now();
   }
 
-  iptal() { this.pozBekliyor = true; this.sifirla(); this.bildir({ durum: 'onizleme' }); }
+  // Toplu iş: {tur: 'resim' | 'video', w, h, n, ad, yazi, odalar: [{oda, ayar, fov}], isler: [{no: odalar sırası, ad, kareler: [[x, y, aci, yuk, uzak]]}]}
+  // Resimde her iş tek kare ve tek PNG'dir, hepsi bir ZIP'te iner; videoda her iş bir çekimdir.
+  async seri(metin) {
+    if (!this.hazir || !this.oda || this.is) return;
+    const is = JSON.parse(metin);
+    this.geri = { oda: this.odaMetni, ayar: this.ayarMetni, goz: { ...this.goz }, yorunge: this.yorunge && { ...this.yorunge } };
+    Object.assign(is, { sira: -1, dosyalar: [], biten: 0, toplam: is.isler.reduce((t, i) => t + i.kareler.length, 0), kareNo: 0 });
+    this.is = is;
+    this.kip = 'bitti';
+    // Sekme arkadayken tarayıcı çizim döngüsünü durdurur; iş ayrı bir saatle sürer
+    const kod = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 12)'], { type: 'text/javascript' }));
+    this.saat = new Worker(kod);
+    URL.revokeObjectURL(kod);
+    this.saat.onmessage = () => { if (document.hidden && this.calisiyor) this.guvenliAdim(); };
+    navigator.wakeLock?.request('screen').then((k) => { if (this.is === is) this.uyanik = k; else k.release(); }, () => {});
+    try {
+      if (is.tur === 'video') {
+        is.yazici = await videoYazici(is.w, is.h, VIDEO_HIZ, (h) => { if (this.is === is) this.bildir({ durum: 'hata', mesaj: `Video yazılamadı: ${h.message ?? h}` }); });
+        if (this.is !== is) return is.yazici.kapat();
+        is.tuval = Object.assign(document.createElement('canvas'), { width: is.w, height: is.h });
+      }
+      this.sonrakiIs();
+    } catch (h) { this.bildir({ durum: 'hata', mesaj: `${h.message ?? h}` }); }
+  }
+
+  sonrakiIs() {
+    const is = this.is, i = is.isler[++is.sira];
+    if (!i) return this.isBitir();
+    if (is.oda !== i.no) {
+      const o = is.odalar[is.oda = i.no];
+      this.odaKur(JSON.stringify(o.oda), JSON.stringify(o.ayar));
+      this.goz.fov = o.fov;
+    }
+    is.kare = 0;
+    if (is.tur === 'resim') { this.pozBekliyor = true; return this.kareyeKoy(is.n); }
+    // Kamera bakışa göre yatayla görüntü kaydırma arasında geçerse kare sıçrar: çekim boyunca biri kullanılır
+    this.kaydirma = i.kareler.every((k) => Math.abs(k[3]) < 0.3);
+    // Poz çekim boyunca yumuşak değişsin: önce yol üstündeki birkaç yerde ölçülür
+    const olcum = Math.max(2, Math.ceil(i.kareler.length / 48) + 1);
+    is.pozlar = [];
+    is.pozYeri = Array.from({ length: olcum }, (_, k) => Math.round(k * (i.kareler.length - 1) / (olcum - 1)));
+    this.gecmisVar = false;
+    this.pozKaresi();
+  }
+
+  pozKaresi() {
+    const is = this.is;
+    is.olcum = true; is.kare = is.pozYeri[is.pozlar.length];
+    this.kareyeKoy(8, 0.25);
+  }
+
+  kareyeKoy(n, oran = 1) {
+    const is = this.is;
+    this.yerles(...is.isler[is.sira].kareler[is.kare]);
+    this.son = { w: Math.round(is.w * oran), h: Math.round(is.h * oran), n };
+    this.kip = is.tur === 'video' ? 'video' : 'render';
+    this.bekleyen = true;
+  }
+
+  // Toplu işte bir karenin bütün örnekleri bitti
+  kareBitti() {
+    const is = this.is, i = is.isler[is.sira];
+    if (is.tur === 'resim') {
+      this.kip = 'bitti';
+      this.goster();
+      this.tuval.toBlob((b) => {
+        if (!b) return this.bildir({ durum: 'hata', mesaj: 'Görüntü dosyaya çevrilemedi.' });
+        is.dosyalar.push({ ad: i.ad, blob: b });
+        is.biten++;
+        if (this.is === is) this.sonrakiIs();
+      }, 'image/png');
+      return;
+    }
+    if (is.olcum) {
+      this.pozOlc();
+      is.pozlar.push(Math.log(this.poz));
+      if (is.pozlar.length < is.pozYeri.length) return this.pozKaresi();
+      is.olcum = false; is.kare = 0;
+      return this.kareyeKoy(24); // ilk karenin geçmişi yoktur, çok örnekle başlar
+    }
+    const t = is.kare / Math.max(1, i.kareler.length - 1) * (is.pozlar.length - 1), a = Math.min(Math.floor(t), is.pozlar.length - 2);
+    this.poz = Math.exp(is.pozlar[a] + (is.pozlar[a + 1] - is.pozlar[a]) * (t - a));
+    this.goster(this.zamanla());
+    this.kareYaz(i);
+    is.biten++; is.kare++;
+    if (is.kare < i.kareler.length) this.kareyeKoy(is.n); else this.sonrakiIs();
+  }
+
+  // Çekimlerin başı ve sonu kararır; mekân adı ilk saniyelerde görünür
+  kareYaz(i) {
+    const { tuval, w, h, kare, yazi, yazici } = this.is, c = tuval.getContext('2d'), sinir = (v) => Math.max(0, Math.min(1, v));
+    c.globalAlpha = 1;
+    c.drawImage(this.tuval, 0, 0, w, h);
+    const gorunen = yazi && i.yazi ? sinir((kare - 8) / 10) * sinir((76 - kare) / 14) : 0;
+    if (gorunen > 0) {
+      c.globalAlpha = gorunen;
+      c.font = `600 ${Math.round(h * 0.042)}px "Segoe UI", Arial, sans-serif`;
+      c.textBaseline = 'alphabetic';
+      c.shadowColor = 'rgba(0,0,0,0.75)'; c.shadowBlur = h * 0.014;
+      c.fillStyle = '#fff';
+      c.fillText(i.yazi, h * 0.07, h * 0.92, w - h * 0.14);
+      c.shadowBlur = 0; c.shadowColor = 'transparent';
+    }
+    const koyu = 1 - Math.min(sinir((kare + 1) / 10), sinir((i.kareler.length - kare) / 10));
+    if (koyu > 0) { c.globalAlpha = koyu; c.fillStyle = '#000'; c.fillRect(0, 0, w, h); }
+    yazici.ekle(tuval);
+  }
+
+  // Yarıda kesilen iş de verilir: biten görüntüler ya da videonun o ana kadarki bölümü
+  async isBitir() {
+    const is = this.is, sure = is.basladi ? (performance.now() - is.basladi) / 1000 : 0, yarim = is.biten < is.toplam;
+    const yazici = is.yazici;
+    is.yazici = null; // isBirak kapatmasın
+    this.isBirak();
+    const bas = yarim ? 'Yarıda kesildi: ' : '';
+    try {
+      if (is.tur === 'video') {
+        if (is.biten < VIDEO_HIZ) { yazici?.kapat(); return this.bildir({ durum: 'onizleme' }); }
+        indir(await yazici.bitir(), is.ad);
+        this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${Math.round(is.biten / VIDEO_HIZ)} saniyelik video indirildi` });
+      } else {
+        if (!is.dosyalar.length) return this.bildir({ durum: 'onizleme' });
+        indir(await zipYap(is.dosyalar), is.ad);
+        this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${is.dosyalar.length} görüntü tek ZIP dosyasında indirildi` });
+      }
+    } catch (h) { this.bildir({ durum: 'hata', mesaj: `Dosya hazırlanamadı: ${h.message ?? h}` }); }
+  }
+
+  // Toplu işi kapatır, görüntüyü iş başlamadan önceki yere döndürür
+  isBirak() {
+    if (!this.is) return;
+    this.is.yazici?.kapat();
+    this.is = null;
+    this.saat?.terminate(); this.saat = null;
+    this.uyanik?.release().catch(() => {}); this.uyanik = null;
+    for (const r of [...(this.gecmis ?? []), ...(this.kareler ?? [])]) r.dispose();
+    this.gecmis = this.kareler = null; this.gecmisVar = false;
+    if (!this.calisiyor) return;
+    const g = this.geri;
+    this.odaKur(g.oda, g.ayar);
+    this.goz = g.goz; this.yorunge = g.yorunge;
+  }
+
+  // Yeni karenin ışığını önceki karelerinkiyle birleştirir
+  zamanla() {
+    const u = this.izle.uniforms, z = this.zaman.uniforms;
+    this.gecmis ??= [0, 1].map(() => new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, type: THREE.FloatType, count: 3 }));
+    const [eski, yeni] = this.gecmis;
+    [z.isik.value, z.renk.value, z.normal_.value] = this.sonBirikim.textures;
+    [z.gIsik.value, z.gRenk.value, z.gNormal.value] = eski.textures;
+    z.gecmis.value = this.gecmisVar ? 1 : 0; z.ornek.value = this.ornek;
+    for (const a of ['boyut', 'tanGoz', 'kameraYon', 'kameraYer']) z[a].value.copy(u[a].value);
+    z.kayma.value = u.kayma.value;
+    this.ciziver(this.zaman, yeni);
+    this.gecmis.reverse();
+    return yeni;
+  }
+
+  // Bitmiş kareyi (kareler[0]) geçmişiyle yumuşatıp ekrana verir, kamerayı sonraki kare için saklar
+  kenarYumusat(renk) {
+    const z = this.zaman.uniforms, y = this.yumusat.uniforms, [simdi, eski, yeni] = this.kareler;
+    y.simdi.value = simdi.texture; y.eski.value = eski.texture; y.renk.value = renk;
+    for (const a of ['boyut', 'tanGoz', 'eTan', 'kameraYon', 'eYon', 'kameraYer', 'eYer']) y[a].value.copy(z[a].value);
+    for (const a of ['kayma', 'eKayma', 'gecmis']) y[a].value = z[a].value;
+    y.adim.value = 0;
+    this.ciziver(this.yumusat, yeni);
+    y.simdi.value = yeni.texture; y.adim.value = 1;
+    this.ciziver(this.yumusat, null);
+    this.kareler = [simdi, yeni, eski];
+    for (const [e, k] of [['eTan', 'tanGoz'], ['eYon', 'kameraYon'], ['eYer', 'kameraYer']]) z[e].value.copy(z[k].value);
+    z.eKayma.value = z.kayma.value;
+    this.gecmisVar = true;
+  }
+
+  // Ölçülen hız: bir pikselin bir örneği kaç saniye (0: henüz ölçülmedi)
+  hiz() { return this.hizi ?? 0; }
+
+  iptal() {
+    if (this.is) return this.isBitir();
+    this.pozBekliyor = true;
+    this.sifirla();
+    this.bildir({ durum: 'onizleme' });
+  }
 
   hedefKur(w, h) {
     if (this.w === w && this.h === h) return;
@@ -798,7 +1084,7 @@ class OdaRenderi {
   basla() {
     let w, h;
     const hareketli = this.kip === 'onizleme' && performance.now() - (this.hareket ?? -1e9) < 300;
-    if (this.kip === 'render') ({ w, h } = this.son);
+    if (this.kip === 'render' || this.kip === 'video') ({ w, h } = this.son);
     else {
       w = this.kap.clientWidth; h = this.kap.clientHeight;
       if (!w || !h) return false;
@@ -813,14 +1099,14 @@ class OdaRenderi {
     // Dar görüntüde (dikey) açı yükseklikten hesaplanır
     const yatay = Math.tan(g.fov * Math.PI / 360) * (w >= h ? 1 : w / h);
     u.tanGoz.value.set(yatay, yatay * h / w);
-    const kaydir = this.oda.dis && Math.abs(g.egim) < 0.32, egim = kaydir ? 0 : g.egim;
+    const kaydir = this.oda.dis && (this.kip === 'video' ? this.kaydirma : Math.abs(g.egim) < 0.32), egim = kaydir ? 0 : g.egim;
     u.kayma.value = kaydir ? Math.tan(g.egim) : 0;
     const ileri = new THREE.Vector3(Math.cos(g.aci) * Math.cos(egim), Math.sin(egim), -Math.sin(g.aci) * Math.cos(egim));
     const sag = new THREE.Vector3().crossVectors(ileri, new THREE.Vector3(0, 1, 0)).normalize(), ust = new THREE.Vector3().crossVectors(sag, ileri);
     u.kameraYon.value.set(sag.x, ust.x, -ileri.x, sag.y, ust.y, -ileri.y, sag.z, ust.z, -ileri.z);
     u.kameraYer.value.set(g.x, g.z, -g.y);
     u.boyut.value.set(w, h);
-    this.ornek = 0; this.satir = 0; this.bekleyen = false;
+    this.ornek = 0; this.satir = 0; this.bekleyen = false; this.sonBitis = 0;
     u.tohum.value = (u.tohum.value + 1) % 1024;
     return true;
   }
@@ -839,13 +1125,13 @@ class OdaRenderi {
     while (this.citler.length && gl.clientWaitSync(this.citler[0].cit, 0, 0) !== gl.TIMEOUT_EXPIRED) {
       const { cit, bas } = this.citler.shift(), sure = performance.now() - bas;
       gl.deleteSync(cit);
-      const [az, cok] = this.kip === 'render' ? [120, 260] : [70, 160];
+      const [az, cok] = this.kip === 'render' || this.kip === 'video' ? [120, 260] : [70, 160];
       this.karoOrani = Math.max(0.01, Math.min(1, this.karoOrani * (sure < az ? 1.25 : sure > cok ? 0.75 : 1)));
     }
-    if (this.citler.length >= 2) return;
+    if (this.citler.length >= 2 || this.is?.yazici?.dolu()) return;
     if (this.kip === 'onizleme' && this.hareketli && !this.bekleyen && performance.now() - this.hareket > 300) this.bekleyen = true;
     if (this.bekleyen && !this.basla()) return;
-    const hedefOrnek = this.kip === 'render' ? this.son.n : this.hareketli ? 24 : ONIZLEME_ORNEK;
+    const hedefOrnek = this.kip === 'render' || this.kip === 'video' ? this.son.n : this.hareketli ? 24 : ONIZLEME_ORNEK;
     if (this.kip === 'bitti' || this.ornek >= hedefOrnek) {
       if (this.gosterilmeli) this.goster();
       return;
@@ -876,17 +1162,35 @@ class OdaRenderi {
     if (this.satir >= this.h) {
       this.satir = 0; this.ornek++; this.sonBirikim = yeni;
       if (!iz.acildi) { iz.acildi = true; this.bildir({ durum: 'onizleme' }); } // sürücü asıl derlemeyi ilk çizimde yapar
-      const n = this.ornek;
-      if (this.pozBekliyor) { this.pozOlc(); this.pozBekliyor = !this.hareketli && n < 4; } // ilk kareler gürültülü: birkaç kez ölçülür
-      if (n === hedefOrnek || n <= 4 || n % (this.kip === 'render' ? 16 : 8) === 0 || this.hareketli) this.goster();
-      if (this.kip === 'render') {
-        const gecen = (performance.now() - this.basladi) / 1000;
-        this.bildir({ durum: 'render', oran: n / hedefOrnek, kalan: gecen / n * (hedefOrnek - n) });
-        if (n === hedefOrnek) this.bitir(gecen);
-      } else if (n === hedefOrnek && !this.hareketli) this.bildir({ durum: 'onizleme', oran: 1 });
+      const n = this.ornek, simdi = performance.now();
+      if (this.sonBitis && !this.hareketli && !document.hidden) { const v = (simdi - this.sonBitis) / 1000 / (this.w * this.h); this.hizi = this.hizi ? this.hizi * 0.7 + v * 0.3 : v; }
+      this.sonBitis = simdi;
+      if (this.kip === 'video') {
+        if (n === hedefOrnek) { this.isBildir(0); this.kareBitti(); }
+      } else {
+        if (this.pozBekliyor) { this.pozOlc(); this.pozBekliyor = !this.hareketli && n < 4; } // ilk kareler gürültülü: birkaç kez ölçülür
+        if (n === hedefOrnek || n <= 4 || n % (this.kip === 'render' ? 16 : 8) === 0 || this.hareketli) this.goster();
+        if (this.is) {
+          this.isBildir(n / hedefOrnek);
+          if (n === hedefOrnek) this.kareBitti();
+        } else if (this.kip === 'render') {
+          const gecen = (performance.now() - this.basladi) / 1000;
+          this.bildir({ durum: 'render', oran: n / hedefOrnek, kalan: gecen / n * (hedefOrnek - n) });
+          if (n === hedefOrnek) this.bitir(gecen);
+        } else if (n === hedefOrnek && !this.hareketli) this.bildir({ durum: 'onizleme', oran: 1 });
+      }
     }
     this.citler.push({ cit: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), bas });
     gl.flush();
+  }
+
+  // kare: süren karenin biten oranı
+  isBildir(kare) {
+    const is = this.is, biten = is.biten + kare, simdi = performance.now();
+    if (!is.basladi) { is.basladi = simdi; is.ilk = biten; }
+    const gecen = (simdi - is.basladi) / 1000, yapilan = biten - is.ilk;
+    this.bildir({ durum: 'render', oran: biten / is.toplam, is: `${is.sira + 1} / ${is.isler.length} · ${is.isler[is.sira].yazi}`,
+      ...(yapilan > (is.tur === 'video' ? 5 : 0.2) ? { kalan: gecen / yapilan * (is.toplam - biten) } : {}) });
   }
 
   // Poz odanın ortanca aydınlığından bulunur (gökyüzü katılmaz); açık renkli yüzeyler patlamasın diye üstten sınırlanır
@@ -906,20 +1210,26 @@ class OdaRenderi {
     if (this.oda.dis && this.izle.uniforms.lambaSayisi.value) this.poz *= 0.3; // akşam karanlık kalsın, pencereler parlasın
   }
 
-  goster() {
-    const [isik, renk, normal] = this.sonBirikim.textures, a = this.arit.uniforms, u = this.izle.uniforms;
+  // kaynak_: videoda geçmişle birleştirilmiş kare
+  goster(kaynak_) {
+    const [isik, renk, normal] = (kaynak_ ?? this.sonBirikim).textures, a = this.arit.uniforms, u = this.izle.uniforms;
     a.renk.value = renk; a.normal_.value = normal;
     a.tanGoz.value.copy(u.tanGoz.value); a.boyut.value.set(this.w, this.h); a.kameraYon.value.copy(u.kameraYon.value); a.kayma.value = u.kayma.value;
     let kaynak = isik;
     for (let i = 0; i < 5; i++) {
       a.isik.value = kaynak; a.adim.value = 1 << i; a.kenar.value = i === 4 ? 1 : 0;
-      a.gren.value = Math.max(0.05, 3.2 / Math.sqrt(this.ornek)) / (1 + 0.6 * i);
+      a.zamanli.value = kaynak_ ? 1 : 0;
+      a.gren.value = (kaynak_ ? 1 : Math.max(0.05, 3.2 / Math.sqrt(this.ornek))) / (1 + 0.6 * i);
       this.ciziver(this.arit, this.temiz[i % 2]);
       kaynak = this.temiz[i % 2].texture;
     }
     const g = this.goster_.uniforms;
     g.isik.value = kaynak; g.renk.value = renk; g.poz.value = this.poz * this.parlaklik;
-    this.ciziver(this.goster_, null);
+    if (kaynak_) {
+      this.kareler ??= [0, 1, 2].map(() => new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType }));
+      this.ciziver(this.goster_, this.kareler[0]);
+      this.kenarYumusat(renk);
+    } else this.ciziver(this.goster_, null);
     this.gosterilmeli = false;
   }
 
@@ -927,16 +1237,14 @@ class OdaRenderi {
     this.kip = 'bitti';
     this.tuval.toBlob((b) => {
       if (!b) return this.bildir({ durum: 'hata', mesaj: 'Görüntü dosyaya çevrilemedi.' });
-      const adres = URL.createObjectURL(b), a = document.createElement('a');
-      a.href = adres; a.download = this.son.ad;
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(adres), 60e3);
+      indir(b, this.son.ad);
       this.bildir({ durum: 'bitti', sure });
     }, 'image/png');
   }
 
   yokEt() {
     this.calisiyor = false;
+    this.isBirak();
     this.gozlem.disconnect();
     for (const r of [...(this.birikim ?? []), ...(this.temiz ?? []), this.olcumHedefi]) r.dispose();
     this.ciz.dispose();

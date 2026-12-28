@@ -1222,10 +1222,12 @@ class OdaRenderi {
     }
     const s = 0.62, x = yon[0] * Math.cos(s) - yon[1] * Math.sin(s), y = yon[0] * Math.sin(s) + yon[1] * Math.cos(s);
     u.gunesYon.value.set(x, 0.72, -y).normalize();
+    if (a.gercekGunes) this.gunesYaz(a);
     if (a.aksam) {
       u.gunesIsik.value.set(0, 0, 0); u.gokUst.value.set(0.004, 0.007, 0.02); u.gokUfuk.value.set(0.02, 0.022, 0.035);
     } else {
       u.gunesIsik.value.set(17, 15.2, 12.6); u.gokUst.value.set(0.75, 1.25, 2.3); u.gokUfuk.value.set(2.1, 2.35, 2.6);
+      if (a.gercekGunes) this.gunesRengi(a);
     }
     // Tavanda 60 × 60 cm ışık paneli
     const [lx, ly] = orta, r = 0.3, g = a.aksam || a.lamba || !camlar.length ? (a.aksam ? 22 : 14) : 0;
@@ -1364,7 +1366,7 @@ class OdaRenderi {
 
   // Dış cephe: güneş yönü kullanıcıdan gelir; akşam odaların tavan ışıkları yanar
   disKur(a) {
-    const u = this.izle.uniforms, dis = this.oda.dis, r = Math.PI / 180;
+    const u = this.izle.uniforms, dis = this.oda.dis;
     let lambalar = [];
     if (a.aksam) {
       this.disYapi ??= this.disYapiKur(dis.odalar);
@@ -1389,16 +1391,28 @@ class OdaRenderi {
     u.cepheRenk.value = vektor(a.cephe); u.catiRenk.value = vektor(a.cati);
     u.kiremit.value = a.kiremit ? 1 : 0; u.tasZemin.value = dis.kesik ? 2 : a.tasZemin ? 1 : 0;
     u.catiEksen.value = this.veri.parcalar.some((p) => p.cati && p.eksen === 'y') ? 1 : 0;
-    const y = a.gunesYuksek * r, g = a.gunesAci * r;
-    u.gunesYon.value.set(Math.cos(g) * Math.cos(y), Math.sin(y), -Math.sin(g) * Math.cos(y));
+    this.gunesYaz(a);
     if (a.aksam) {
       u.gunesIsik.value.set(0, 0, 0); u.gokUst.value.set(0.05, 0.10, 0.32); u.gokUfuk.value.set(0.36, 0.27, 0.27);
     } else {
       u.gunesIsik.value.set(17, 15.2, 12.6); u.gokUst.value.set(0.55, 1.05, 2.3); u.gokUfuk.value.set(2.0, 2.3, 2.6);
+      if (a.gercekGunes) this.gunesRengi(a);
     }
     if (dis.kesik) { u.gunesIsik.value.set(10.5, 9.7, 8.6); u.gokUst.value.set(1.9, 2.2, 2.7); u.gokUfuk.value.set(2.4, 2.5, 2.6); } // gölgeler odaları karartmasın
     this.pozBekliyor = true;
     this.sifirla();
+  }
+
+  // Güneşin yönü: açı planda +x'ten, yükseklik ufuktan (derece)
+  gunesYaz(a) {
+    const y = a.gunesYuksek * Math.PI / 180, g = a.gunesAci * Math.PI / 180;
+    this.izle.uniforms.gunesYon.value.set(Math.cos(g) * Math.cos(y), Math.sin(y), -Math.sin(g) * Math.cos(y));
+  }
+
+  // Alçak güneş zayıf ve sarıdır
+  gunesRengi(a) {
+    const k = Math.min(1, Math.max(0, a.gunesYuksek / 30)), ara = (d, y) => d + (y - d) * k;
+    this.izle.uniforms.gunesIsik.value.set(ara(9, 17), ara(5.4, 15.2), ara(2.4, 12.6));
   }
 
   // Dış çevre: ağaç, çit, araba, yürüyüş yolu; seçim değişmedikçe yeniden kurulmaz

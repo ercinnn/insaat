@@ -31,10 +31,10 @@ class Kurucu {
     this.ekle(m, new THREE.TubeGeometry(egri, noktalar.length * 5, r, 10));
   }
 
-  // Yanan lamba: r yarıçaplı küre; yarim verilirse eşyanın eni boyunca iki yana o kadar uzanan çizgi. guc: ışık şiddeti
-  isik(x, y, z, r, guc, yarim = 0) {
+  // Yanan lamba: r yarıçaplı küre; yarim verilirse eşyanın eni boyunca iki yana o kadar uzanan çizgi. guc: ışık şiddeti; led: dolap altı şeridi, düğmesi ayrıdır
+  isik(x, y, z, r, guc, yarim = 0, led = false) {
     const yer = new THREE.Vector3(x, y, z).applyMatrix4(this.donusum), uc = new THREE.Vector3(x + yarim, y, z).applyMatrix4(this.donusum).sub(yer);
-    this.isiklar.push({ yer: yer.toArray(), yarim: uc.toArray(), r, guc });
+    this.isiklar.push({ yer: yer.toArray(), yarim: uc.toArray(), r, guc, led });
   }
 
   // Tek yüzlü cam levha: izleyici levhayı ince cam sayar, iki yüzü olsaydı iki kez yansıtırdı. yon: baktığı eksen
@@ -460,7 +460,7 @@ export function mobilyaParcalari(liste, tavan, halkalar = []) {
         if (!kapak || boy < 0.3) continue;
         k.yer({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: e.z, aci: Math.atan2(-(x1 - x0) / boy, (y1 - y0) / boy) });
         k.kutu('led', boy - 0.08, 0.008, 0.014, 0, 1.491, -0.05);
-        k.isik(0, 1.486, -0.05, 0.012, 0.35 * boy, boy / 2 - 0.05);
+        k.isik(0, 1.486, -0.05, 0.012, 0.45 * boy, boy / 2 - 0.05, true);
       }
     }
   }

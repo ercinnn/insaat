@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
-import { mobilyaParcalari } from './mobilya3d.js?v=4';
+import { mobilyaParcalari } from './mobilya3d.js?v=5';
 import { cevreParcalari } from './cevre3d.js?v=1';
 import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=2';
 
@@ -94,7 +94,7 @@ uniform int kiremit, tasZemin, catiEksen, kaplama; // kaplama: yüz deseni + 1 (
 #endif
 // Satır başına bir lamba: (0) yeri, a: ağırlığı, eksiyse aşağı bakan 60 × 60 cm tavan paneli; (1) ışık şiddeti, a: eşya lambasının yarıçapı; (2) çizgi lambanın yarı boyu
 uniform sampler2D lambalar;
-uniform int lambaSayisi, isikli; // isikli: eşya lambaları yanıyor
+uniform int lambaSayisi, isikli; // isikli: 1 eşya lambaları, 2 dolap altı şeritleri yanıyor
 #ifdef GEZI
 ${KAPI_ORTAK}
 uniform int icerde;
@@ -338,7 +338,7 @@ vec3 gokIsik(vec3 d) { return mix(gokUfuk, gokUst, pow(max(d.y, 0.0), 0.45)); }
 
 // Yanan eşya lambasının görünen parlaklığı; değilse 0
 vec3 parilti(int m) {
-  if (isikli == 0) return vec3(0.0);
+  if ((isikli & (m == 37 ? 2 : 1)) == 0) return vec3(0.0);
   return m == 32 ? vec3(5.0, 4.1, 3.0) : m == 36 ? vec3(2.9, 2.1, 1.25) : m == 37 ? vec3(8.0, 6.8, 5.0) : vec3(0.0);
 }
 
@@ -1039,7 +1039,7 @@ class OdaRenderi {
     this.mobilya = null;
     this.agacKur(this.oda.mobilya ?? [], 2.7);
     this.icYuzler(this.disYapi);
-    const yanan = this.esyaKur(this.oda.mobilya ?? [], 2.7, ayar.aksam).isiklar;
+    const yanan = this.esyaKur(this.oda.mobilya ?? [], 2.7, ayar.aksam, ayar.led).isiklar;
     const lambalar = dis.odalar.filter((o) => (ayar.aksam ? ayar.tavanIsigi !== false || !this.lambaliMi(o, yanan) : !this.odaCamlari(o).length)).slice(0, LAMBA).map((o) => {
       const [x, y] = this.lambaYeri(o.halkalar), v = this.tavanBul(x, o.zemin + 1.95, -y);
       return [x, (v && v.distance < 4 ? o.zemin + 1.95 + v.distance : o.tavan) - 0.03, -y];
@@ -1067,14 +1067,14 @@ class OdaRenderi {
     this.kaydirma = false;
   }
 
-  // Mobilyanın üçgenleri ve lambaları; lambalar yanmıyorsa isiklar boştur
-  esyaKur(mobilya, tavan, yaniyor = true) {
+  // Mobilyanın üçgenleri ve yanan lambaları; led: dolap altı şeritleri
+  esyaKur(mobilya, tavan, yaniyor = true, led = yaniyor) {
     const o = this.oda, halkalar = o.dis ? o.dis.odalar.map((x) => x.halkalar) : [o.halkalar], metin = JSON.stringify([mobilya, tavan, halkalar]);
     if (metin !== this.esya?.metin) {
       const p = mobilyaParcalari(mobilya, tavan, halkalar);
       this.esya = { metin, ag: ucgenle(p), isiklar: p.isiklar };
     }
-    return { ag: this.esya.ag, isiklar: yaniyor ? this.esya.isiklar : [] };
+    return { ag: this.esya.ag, isiklar: this.esya.isiklar.filter((l) => (l.led ? led : yaniyor)) };
   }
 
   lambaliMi(o, isiklar) { return isiklar.some((i) => i.yarim[0] ** 2 + i.yarim[2] ** 2 < 1e-6 && i.yer[1] > o.zemin && i.yer[1] < o.tavan + 0.5 && sinirda(o.halkalar, [i.yer[0], -i.yer[2]]) > 0); }
@@ -1087,7 +1087,7 @@ class OdaRenderi {
     secilen.forEach((l, i) => { v.set([...l.yer, l.guc, l.guc, l.guc * 0.80, l.guc * 0.55, l.r, ...l.yarim, 0], 12 * (paneller.length + i)); });
     doku.needsUpdate = true;
     u.lambaSayisi.value = paneller.length + secilen.length;
-    u.isikli.value = secilen.length ? 1 : 0;
+    u.isikli.value = (secilen.some((l) => !l.led) ? 1 : 0) + (secilen.some((l) => l.led) ? 2 : 0);
   }
 
   // Merdiven kovası ve kapı aralığı gibi odalara değmeyen ama evin içinde kalan yüzler cephe boyası olmaz: dört yanı kapalıysa içeridedir
@@ -1231,7 +1231,7 @@ class OdaRenderi {
     const [lx, ly] = orta, r = 0.3, g = a.aksam || a.lamba || !camlar.length ? (a.aksam ? 22 : 14) : 0;
     u.lKose.value.set(lx - r, oda.tavan - 0.025, -ly - r);
     u.lU.value.set(2 * r, 0, 0); u.lV.value.set(0, 0, 2 * r);
-    const lambalar = this.esyaKur(oda.mobilya ?? [], tavanBoy, a.aksam || a.lamba).isiklar, panel = a.aksam && a.tavanIsigi === false && this.lambaliMi(oda, lambalar) ? 0 : g;
+    const lambalar = this.esyaKur(oda.mobilya ?? [], tavanBoy, a.aksam || a.lamba, a.led).isiklar, panel = a.aksam && a.tavanIsigi === false && this.lambaliMi(oda, lambalar) ? 0 : g;
     u.lIsik.value.set(panel, panel * 0.9, panel * 0.76);
     this.lambalariYaz(panel ? [[lx, oda.tavan - 0.025, -ly]] : [], u.lIsik.value, lambalar);
 
@@ -1377,7 +1377,7 @@ class OdaRenderi {
       }
       lambalar = this.disLambalar;
     }
-    const tavan = dis.kesik ? 2.2 : 2.7, yanan = this.esyaKur(this.oda.mobilya ?? [], tavan, a.aksam).isiklar.map((l) => ({ ...l, guc: l.guc * 1.9 })); // kesik evde tavan yok: sarkıt asılmaz
+    const tavan = dis.kesik ? 2.2 : 2.7, yanan = this.esyaKur(this.oda.mobilya ?? [], tavan, a.aksam, a.aksam && a.led).isiklar.map((l) => ({ ...l, guc: l.guc * 1.9 })); // kesik evde tavan yok: sarkıt asılmaz
     if (a.tavanIsigi === false) lambalar = lambalar.filter((_, i) => !this.lambaliMi(dis.odalar[i], yanan));
     this.agacKur(this.oda.mobilya ?? [], tavan, lambalar, [], dis.kesik ? null : this.cevreKur(a));
     u.lambaIsik.value.set(42, 31, 20);

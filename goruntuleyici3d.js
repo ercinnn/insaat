@@ -1,5 +1,6 @@
 // three.js tabanlı 3D bina görüntüleyici. Flutter web tarafından window.insaat3d üzerinden çağrılır.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 
@@ -306,6 +307,7 @@ class Goruntuleyici {
       this.arsa.add(m);
     };
     alan(a.sinir, 0x5f8f4e, 0.28, 0.004);
+    if (a.cevre) this.cevreyiKur(a.cevre, z);
     this.arsa.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(a.sinir.map((n) => yer(n, 0.02))), new THREE.LineBasicMaterial({ color: 0xffd43b })));
     a.sinir.forEach((p, i) => {
       const q = a.sinir[(i + 1) % a.sinir.length], b = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(q[1] - p[1]) / b, (p[0] - q[0]) / b]; // n: dışarı
@@ -319,6 +321,20 @@ class Goruntuleyici {
     const o = [Math.max(...xs) + 4, Math.max(...ys) + 2], uc = [o[0] + yon[0] * 3, o[1] + yon[1] * 3];
     this.arsa.add(new THREE.ArrowHelper(new THREE.Vector3(yon[0], 0, -yon[1]), yer(o, 0.05), 3, 0xff6b6b, 0.9, 0.5));
     this.yazi('K', 0xff6b6b, yer([uc[0] + yon[0] * 0.7, uc[1] + yon[1] * 0.7], 0.05), 0.045, this.arsa);
+  }
+
+  // Komşu binalar, yollar ve deniz (OpenStreetMap); katı yazmayan bina 2 katlı çizilir
+  cevreyiKur(c, z) {
+    const sekil = (p) => { const s = new THREE.Shape(p.dis.map(([x, y]) => new THREE.Vector2(x, y))); for (const d of p.delikler) s.holes.push(new THREE.Path(d.map(([x, y]) => new THREE.Vector2(x, y)))); return s; };
+    const duz = (liste, renk, opaklik, h) => {
+      if (liste.length) this.arsa.add(new THREE.Mesh(new THREE.ShapeGeometry(liste.map(sekil)).rotateX(-Math.PI / 2).translate(0, z + h, 0), new THREE.MeshBasicMaterial({ color: renk, transparent: true, opacity: opaklik, side: THREE.DoubleSide, depthWrite: false })));
+    };
+    duz(c.deniz, 0x2f7fb8, 0.55, 0.01);
+    duz(c.yollar, 0x8b9097, 0.35, 0.03);
+    const geo = mergeGeometries(c.binalar.map((b) => planGeometrisi({ ...b, z0: z, z1: z + (b.boy ?? (b.kat ?? 2) * 3 + 0.4) })));
+    if (!geo) return;
+    this.arsa.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xaab0b8, transparent: true, opacity: 0.45, roughness: 1, depthWrite: false })),
+      new THREE.LineSegments(new THREE.EdgesGeometry(geo, 20), new THREE.LineBasicMaterial({ color: 0x59606a, transparent: true, opacity: 0.5 })));
   }
 
   arsayiGoster(gorunur) {

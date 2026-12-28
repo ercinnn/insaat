@@ -4,8 +4,8 @@ import * as THREE from 'three';
 import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 import { mobilyaParcalari } from './mobilya3d.js?v=5';
-import { cevreParcalari } from './cevre3d.js?v=2';
-import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=2';
+import { cevreParcalari, komsuParcalari } from './cevre3d.js?v=3';
+import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=3';
 
 const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tezgah_fayansi', 'supurgelik', 'kapi', 'dograma', 'metal', 'mermer', 'sap',
   // mobilya (mobilya3d.js)
@@ -18,7 +18,7 @@ const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tez
   // süsler, lambalar ve cam eşya
   'abajur', 'led', 'cam_esya', 'tul', 'perde', 'tablo',
   // dış çevre (cevre3d.js)
-  'yol', 'araba', 'asfalt', 'cam_kenar'];
+  'yol', 'araba', 'asfalt', 'cam_kenar', 'komsu'];
 const PENCERE = 8; // gökyüzü ışığı doğrudan örneklenen en çok cam sayısı
 const LAMBA = 48; // yanan en çok lamba: tavan panelleri ve eşya lambaları birlikte
 const ONIZLEME_ORNEK = 160;
@@ -31,7 +31,8 @@ const VIDEO_HIZ = 24; // saniyedeki kare; render_oda.dart geziHizi ile aynı olm
 const DUZ_RENK = { tavan: '#f2f1ee', duvar_fayansi: '#e4e6e3', tezgah_fayansi: '#e6e8e4', supurgelik: '#f0efec', kapi: '#a9805a', dograma: '#33363a', metal: '#b9bcc0', mermer: '#e2ded8', sap: '#aaa69e',
   carsaf: '#f3f1ec', ortu: '#a9a59c', ahsap: '#9b7450', koyu: '#3a3a3c', tas: '#cfcac2', celik: '#a9adb0', krom: '#c6cacd', porselen: '#f6f6f4', ayna: '#b9cdd6', cam_siyah: '#1d1f22', cephe: '#ecebe6', cati: '#5a5e62',
   subasman: '#a5a49f', hali: '#b7aa98', yaprak: '#5f7d4a', opal: '#f4efe4', calacatta: '#ece9e4', pirinc: '#b8955a', ceviz: '#6d4a32', isik: '#ffffff',
-  abajur: '#e8dcc4', led: '#ffffff', tul: '#f3f2ee', perde: '#cfc6b6', tablo: '#a8917c', yol: '#b4aea4', araba: '#39424d', asfalt: '#55565a', cam_kenar: '#7fae9f' };
+  abajur: '#e8dcc4', led: '#ffffff', tul: '#f3f2ee', perde: '#cfc6b6', tablo: '#a8917c', yol: '#b4aea4', araba: '#39424d', asfalt: '#55565a', cam_kenar: '#7fae9f', komsu: '#d3cfc6' };
+const KAYNAK = '© OpenStreetMap katkıcıları'; // gerçek çevre görünen görüntülere yazılır (ODbL)
 const GECMIS = 96; // videoda bir pikselin önceki karelerden taşıdığı en çok örnek
 
 const TEPE = /* glsl */`
@@ -80,6 +81,8 @@ uniform vec3 pKose[${PENCERE}], pU[${PENCERE}], pV[${PENCERE}];
 uniform vec3 lKose, lU, lV, lIsik;
 uniform vec3 gunesYon, gunesIsik, gokUst, gokUfuk;
 uniform float disZemin;
+uniform sampler2D deniz; // plandaki deniz payı: 0,5 kıyı çizgisi; kenarın dışında son değer sürer
+uniform vec3 denizYer;   // haritanın ortası (x, z) ve yarı boyu; 0: deniz yok
 uniform int panorama;
 // Oda oda malzeme: noktanın odası plan haritasından (katlar alt alta), malzemesi veri dokusunun satırından okunur; 0: odasız yer, bütün evin seçimi
 uniform sampler2D odaHarita, odaVeri, yuzVeri;
@@ -151,6 +154,13 @@ void karo(vec2 k, vec3 taban, vec2 a, int desen, float g, out vec3 renk, out flo
   else { renk = taban * (0.80 + 0.03 * ton + 0.34 * b) * mix(0.94, 1.0, smoothstep(0.0, 0.12, dm)); f0 = 0.04; puruz = 0.4; }
   if (derz(k, a, g) > 0.5) { renk = taban * 0.62; f0 = 0.0; }
 }
+
+// Kıyıdan ne kadar içeride: 0 kara, 0–1 kumsal, 1 su
+float denizPay(vec2 xz) {
+  if (denizYer.z <= 0.0) return 0.0;
+  return smoothstep(0.22, 0.5, texture(deniz, (xz - denizYer.xy) / denizYer.z * 0.5 + 0.5).r);
+}
+const vec3 SU = vec3(0.022, 0.085, 0.115), KUM = vec3(0.50, 0.43, 0.32);
 
 // Yüzey rengi, parlaklık (dik yansıma) ve pürüz
 void yuzey(int m, vec3 p, vec3 n, out vec3 renk, out float f0, out float puruz) {
@@ -283,12 +293,19 @@ void yuzey(int m, vec3 p, vec3 n, out vec3 renk, out float f0, out float puruz) 
     renk = mix(renk, vec3(0.70, 0.52, 0.24), smoothstep(0.018, 0.008, abs(a - 0.47)));
     renk *= 0.90 + 0.14 * c;
   } else if (m == 45) { renk = vec3(0.20, 0.42, 0.34); f0 = 0.05; puruz = 0.1; }
+  else if (m == 44) renk = vec3(0.105, 0.105, 0.11) * (0.85 + 0.3 * gurultu(p.xz * 90.0)) * (0.92 + 0.16 * bulut(p.xz * 0.6));
+  else if (m == 46) { // komşu bina: sade kütle, kat kat örnek pencere
+    renk = yatay ? vec3(0.27, 0.175, 0.13) : vec3(0.60, 0.585, 0.55);
+    if (!yatay) {
+      vec2 c = vec2(fract(k.x / 3.4) * 3.4, fract((p.y - disZemin) / 3.0) * 3.0);
+      if (c.x > 1.0 && c.x < 2.4 && c.y > 0.95 && c.y < 2.25) renk = vec3(0.20, 0.23, 0.26);
+    }
+  }
 #ifdef DIS
   else if (m == 42) {
     vec2 a = vec2(0.6, 0.4), q = vec2(p.x + 0.3 * mod(floor(-p.z / a.y), 2.0), -p.z);
     renk = vec3(0.50, 0.47, 0.43) * (0.84 + 0.18 * h21(floor(q / a)) + 0.10 * bulut(q * 5.0)) * (1.0 - 0.5 * derz(q, a, 0.010));
   } else if (m == 43) { renk = vec3(0.035, 0.05, 0.075); f0 = 0.06; puruz = 0.05; }
-  else if (m == 44) renk = vec3(0.105, 0.105, 0.11) * (0.85 + 0.3 * gurultu(p.xz * 90.0)) * (0.92 + 0.16 * bulut(p.xz * 0.6));
   else if (m == 25) {
     vec2 c = catiEksen == 0 ? vec2(-p.z, p.x) : vec2(p.x, -p.z); // x: mahya boyunca, y: eğim boyunca
     if (kiremit == 1) {
@@ -307,7 +324,12 @@ void yuzey(int m, vec3 p, vec3 n, out vec3 renk, out float f0, out float puruz) 
       renk = mix(vec3(0.10, 0.17, 0.045), vec3(0.20, 0.25, 0.075), bulut(p.xz * 0.45)) * (0.88 + 0.24 * bulut(p.xz * 3.1));
       renk *= 1.0 + ince * 0.8 * (gurultu(vec2(p.x * 95.0 + 9.0 * gurultu(p.xz * 12.0), p.z * 38.0)) - 0.5);
     }
-    renk = mix(renk, 0.72 * gokUfuk / max(gokUfuk.x, max(gokUfuk.y, gokUfuk.z)), 1.0 - exp(-u / 260.0));
+    float su = denizPay(p.xz);
+    if (su > 0.0) {
+      renk = mix(renk, su < 0.98 ? KUM : SU * (0.85 + 0.3 * bulut(p.xz * 0.03)), smoothstep(0.0, 0.15, su));
+      if (su >= 0.98) { f0 = 0.025; puruz = 0.42; }
+    }
+    if (su < 0.98) renk = mix(renk, 0.72 * gokUfuk / max(gokUfuk.x, max(gokUfuk.y, gokUfuk.z)), 1.0 - exp(-u / (denizYer.z > 0.0 ? 900.0 : 260.0)));
     if (tasZemin == 2) renk = vec3(0.70); // kesik evin altındaki düz zemin
   } else if (m == 28) renk = vec3(0.36, 0.355, 0.34) * (0.90 + 0.12 * gurultu(k * 40.0) + 0.08 * bulut(k * 1.3));
   if (tasZemin == 2 && n.y > 0.5 && (m == 0 || m == 24)) renk = vec3(0.86); // duvarların kesik üstü
@@ -319,9 +341,9 @@ vec3 gok(vec3 o, vec3 d) {
 #ifdef DIS
   // Uzakta ağaç hattı, üstünde seyrek bulut
   float a = atan(d.z, d.x);
-  if (d.y < 0.012 + 0.030 * bulut(vec2(a * 16.0, 3.0)) + 0.008 * gurultu(vec2(a * 160.0, 1.0)))
+  if (d.y < 0.012 + 0.030 * bulut(vec2(a * 16.0, 3.0)) + 0.008 * gurultu(vec2(a * 160.0, 1.0)) && denizPay(o.xz + normalize(d.xz + 1e-6) * 3000.0) < 0.5) // denizin üstünde ufuk açıktır
     return mix(vec3(0.10, 0.14, 0.09) * (gunesIsik.x > 0.0 ? 3.2 : 0.25), gokUfuk, 0.38);
-  vec3 g = mix(gokUfuk, gokUst, pow(d.y, 0.45));
+  vec3 g = mix(gokUfuk, gokUst, pow(max(d.y, 0.012), 0.45));
   vec2 b = d.xz / (d.y + 0.12) * 1.1;
   return mix(g, gokUfuk * 1.15, 0.65 * smoothstep(0.50, 0.78, bulut(b + 0.6 * bulut(b * 2.3) + 4.0)) * smoothstep(0.0, 0.2, d.y));
 #endif
@@ -329,7 +351,13 @@ vec3 gok(vec3 o, vec3 d) {
   float t = max(o.y - disZemin, 0.0) / max(-d.y, 1e-4);
   vec2 q = o.xz + d.xz * t;
   vec3 z = mix(vec3(0.20, 0.24, 0.12), vec3(0.28, 0.27, 0.20), bulut(q * 0.35)) * (0.85 + 0.3 * gurultu(q * 5.0));
+  float su = denizPay(q);
+  if (su > 0.0) z = mix(z, KUM, smoothstep(0.0, 0.15, su));
   vec3 e = z * (gunesIsik * max(gunesYon.y, 0.0) + gokUfuk * 2.6) / PI_;
+  if (su >= 0.98) { // su yüzeyi gökyüzünü yansıtır
+    float F = 0.03 + 0.72 * pow(1.0 + d.y, 5.0);
+    e = mix(SU * 2.2 * gokUst, mix(gokUfuk, gokUst, 0.35), F);
+  }
   return mix(e, gokUfuk * 0.8, 1.0 - exp(-t / 90.0));
 }
 
@@ -482,6 +510,9 @@ vec3 izle(vec3 o, vec3 d, out vec3 ilkRenk, out vec3 ilkNormal, out float ilkUza
     yuzey(m, dp, dn, renk, f0, puruz);
 #else
     yuzey(m, p, duz, renk, f0, puruz);
+#endif
+#ifndef DIS
+    if (ilk && (m == 44 || m == 46)) T *= 0.3; // pencereden görünen komşu, gökyüzü gibi kısılır
 #endif
     o = p + duz * 0.0015;
     yol += t;
@@ -923,7 +954,7 @@ class OdaRenderi {
       bvh: new MeshBVHUniformStruct(), malzemeler: new FloatVertexAttributeTexture(), normaller: new FloatVertexAttributeTexture(), eskiIsik: null, eskiRenk: null, eskiNormal: null,
       boyut: V2(), tanGoz: V2(), kameraYon: new THREE.Matrix3(), kameraYer: V(), ornek: 0, tohum: 0, pencereSayisi: 0, sekme: 6, sade: 0,
       pKose: dizi(), pU: dizi(), pV: dizi(), lKose: V(), lU: V(), lV: V(), lIsik: V(), gunesYon: V(), gunesIsik: V(), gokUst: V(), gokUfuk: V(),
-      disZemin: 0, panorama: 0, lambalar: new THREE.DataTexture(new Float32Array(LAMBA * 12), 3, LAMBA, THREE.RGBAFormat, THREE.FloatType), lambaSayisi: 0, isikli: 0, odaHarita: null, odaVeri: null, yuzVeri: null, yuzHarita: null, haritaYer: V(), haritaBoy: 1, haritaKat: 1, katKot: new Array(8).fill(0),
+      disZemin: 0, deniz: null, denizYer: V(), panorama: 0, lambalar: new THREE.DataTexture(new Float32Array(LAMBA * 12), 3, LAMBA, THREE.RGBAFormat, THREE.FloatType), lambaSayisi: 0, isikli: 0, odaHarita: null, odaVeri: null, yuzVeri: null, yuzHarita: null, haritaYer: V(), haritaBoy: 1, haritaKat: 1, katKot: new Array(8).fill(0),
     });
     // Dış cephe sürümü ancak kullanılınca derlenir; değişkenleri ortaktır
     Object.assign(this.izle.uniforms, Object.fromEntries(Object.entries({
@@ -999,6 +1030,38 @@ class OdaRenderi {
     this.izle.uniforms.disZemin.value = this.veri.zeminKotu;
     this.camlar = this.veri.camlar;
     this.mobilya = null;
+    this.denizKur(this.veri.arsa?.cevre);
+  }
+
+  // Denizin plan haritası; kenarı ~8 m'de yumuşar ki kıyı pürüzsüz, kumsal dar olsun
+  denizKur(c) {
+    const u = this.izle.uniforms, n = c?.deniz.length ? 1024 : 1, t = document.createElement('canvas'), r = t.getContext('2d');
+    t.width = t.height = n;
+    r.fillStyle = '#000'; r.fillRect(0, 0, n, n);
+    this.denizBoy = 0;
+    if (n > 1) {
+      const k = n / (2 * c.boy), yol = new Path2D();
+      for (const p of c.deniz) for (const h of [p.dis, ...p.delikler]) { h.forEach(([x, y], i) => yol[i ? 'lineTo' : 'moveTo']((x - c.orta[0] + c.boy) * k, (c.orta[1] + c.boy - y) * k)); yol.closePath(); }
+      r.filter = `blur(${8 * k}px)`;
+      r.fillStyle = '#fff'; r.fill(yol, 'evenodd');
+      // yumuşatma haritanın kenarını karartır: kenar gözleri düz çizilir
+      r.filter = 'none';
+      r.save(); const e = Math.ceil(24 * k); r.beginPath(); r.rect(0, 0, n, n); r.rect(e, e, n - 2 * e, n - 2 * e); r.clip('evenodd');
+      r.fillStyle = '#000'; r.fillRect(0, 0, n, n); r.fillStyle = '#fff'; r.fill(yol, 'evenodd'); r.restore();
+      this.denizBoy = c.boy;
+    }
+    u.deniz.value?.dispose();
+    const d = u.deniz.value = new THREE.CanvasTexture(t);
+    d.flipY = false; d.generateMipmaps = false; d.minFilter = d.magFilter = THREE.LinearFilter; d.colorSpace = THREE.NoColorSpace;
+    if (c) u.denizYer.value.set(c.orta[0], -c.orta[1], 0);
+  }
+
+  // Gerçek çevre açık mı; denizi ona göre açar
+  gercekMi(a) {
+    const c = this.veri.arsa?.cevre;
+    this.gercek = !!c && !this.oda.dis?.kesik && (a.cevre ?? '').split(',').includes('gercek');
+    this.izle.uniforms.denizYer.value.z = this.gercek ? this.denizBoy : 0;
+    return this.gercek ? c : null;
   }
 
   // Dış görüntünün yapısı: subasman, çatı örtüsü ve cam eklenir, odaya bakmayan duvar ve döşeme yüzleri cephe boyası olur
@@ -1148,6 +1211,37 @@ class OdaRenderi {
     this.izle.uniforms.bvh.value.updateFrom(this.agac);
   }
 
+  // Dış cephede kamera ile bina arasına giren (ya da kameranın içinde kaldığı) komşular gizlenir: gömülüp 1 cm'ye basılır.
+  // kameralar: bütün çekimin kameraları verilirse yapılar çekim ortasında kaybolmaz. geriGetir: artık engel olmayanlar döner
+  komsulariGizle(kameralar, geriGetir = true) {
+    if (!this.komsular?.length || !this.oda?.dis) return;
+    const h = this.oda.halkalar[0], xs = h.map((p) => p[0]), ys = h.map((p) => p[1]), z = this.veri.zeminKotu, hedefler = [];
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    for (const i of [0, 0.5, 1]) for (const j of [0, 0.5, 1]) hedefler.push([x0 + (x1 - x0) * i, y0 + (y1 - y0) * j]);
+    const kapatir = (b, k) => {
+      if (k.z < b.ust + 1 && icindeMi(b.dis, k.x, k.y, 1)) return true;
+      return hedefler.some(([hx, hy]) => b.dis.some((p, i) => {
+        const q = b.dis[(i + 1) % b.dis.length], dx = hx - k.x, dy = hy - k.y, ex = q[0] - p[0], ey = q[1] - p[1], c = dx * ey - dy * ex;
+        if (Math.abs(c) < 1e-9) return false;
+        const t = ((p[0] - k.x) * ey - (p[1] - k.y) * ex) / c, s = ((p[0] - k.x) * dy - (p[1] - k.y) * dx) / c;
+        return t > 0 && t < 1 && s >= 0 && s <= 1 && k.z + (z + 0.3 - k.z) * t < b.ust;
+      }));
+    };
+    const yer = this.agac.geometry.attributes.position, alt = z - 0.3;
+    let oynadi = false;
+    for (const b of this.komsular) {
+      const gizli = kameralar.some((k) => kapatir(b, k)) || (b.gizli && !geriGetir);
+      if (gizli === b.gizli) continue;
+      b.gizli = gizli; oynadi = true;
+      b.y ??= Float32Array.from({ length: b.n }, (_, i) => yer.getY(b.ilk + i));
+      for (let i = 0; i < b.n; i++) yer.setY(b.ilk + i, gizli ? (b.y[i] > alt + 0.1 ? alt - 0.01 : alt - 0.02) : b.y[i]);
+    }
+    if (!oynadi) return;
+    yer.needsUpdate = true;
+    this.agac.refit();
+    this.izle.uniforms.bvh.value.updateFrom(this.agac);
+  }
+
   // Yapı + mobilyanın üçgenleri tek ışın ağacına dizilir
   agacKur(mobilya, tavan, lambalar = [], kapilar = [], cevre = null) {
     const dis = this.oda.dis, metin = JSON.stringify([!!dis, dis?.kesik?.anahtar, mobilya, lambalar, kapilar, cevre?.metin]);
@@ -1158,7 +1252,8 @@ class OdaRenderi {
     } else if (dis) this.disYapi ??= this.disYapiKur(dis.odalar);
     const yapi = dis?.kesik ? this.kesikYapi.yapi : dis ? this.disYapi : this.yapi;
     const kanatlar = kapilar.map((k) => ucgenle(kanat(k)));
-    const ekler = [ucgenle(lambalar.map(([x, y, z]) => ({ m: 'isik', geo: new THREE.BoxGeometry(0.6, 0.02, 0.6).translate(x, y + 0.012, z) }))), ...(cevre ? [ucgenle(cevre)] : [])], esya = this.esyaKur(mobilya, tavan).ag;
+    const cevreParca = cevre?.kur(), cevreTur = cevreParca?.map((p) => p.m), cevreAg = cevreParca && ucgenle(cevreParca);
+    const ekler = [ucgenle(lambalar.map(([x, y, z]) => ({ m: 'isik', geo: new THREE.BoxGeometry(0.6, 0.02, 0.6).translate(x, y + 0.012, z) }))), ...(cevreAg ? [cevreAg] : [])], esya = this.esyaKur(mobilya, tavan).ag;
     const e = Object.fromEntries(['konum', 'normal', 'malzeme'].map((a) => [a, [esya, ...ekler].map((x) => x[a])]));
     const eBoy = e.malzeme.reduce((t, x) => t + x.length, 0);
     kanatlar.forEach((k) => k.normal.fill(0)); // dönerken yenilenmesin: üçgenin kendi normali kullanılır
@@ -1180,6 +1275,17 @@ class OdaRenderi {
     let ilk = yapi.malzeme.length + eBoy;
     this.kanatlar = kapilar.map((k, i) => { const v = { k, konum: kanatlar[i].konum, ilk, aci: NaN }; ilk += kanatlar[i].malzeme.length; return v; });
     this.yapiKose = yapi.malzeme.length;
+    // Komşu binaların köşeleri: görüşü kapatan yere gömülür (`komsulariGizle`)
+    this.komsular = [];
+    if (this.gercek && cevreAg) {
+      let yer = yapi.malzeme.length + eBoy - cevreAg.malzeme.length;
+      const binalar = this.veri.arsa.cevre.binalar;
+      cevreTur.forEach((m, i) => {
+        const n = cevreAg.adet[i], b = m === 'komsu' ? binalar[this.komsular.length] : null;
+        if (b) { let ust = -1e9; for (let k = 0; k < n; k++) ust = Math.max(ust, geo.attributes.position.getY(yer + k)); this.komsular.push({ dis: b.dis, ilk: yer, n, ust, gizli: false }); }
+        yer += n;
+      });
+    }
     this.ucgenSayisi = geo.attributes.position.count / 3;
     this.hazir = true;
   }
@@ -1193,10 +1299,11 @@ class OdaRenderi {
     this.aksam = a.aksam; this.icerde = false; u.kapiSayisi.value = 0; this.zaman.uniforms.gecmisTavan.value = GECMIS;
     this.malzemeKur(a);
     u.disZemin.value = oda.dis?.kesik ? oda.dis.kesik.zemin : this.veri.zeminKotu;
+    const komsu = this.gercekMi(a);
     if (oda.dis) return this.disKur(a);
     u.sekme.value = 6;
     const tavanBoy = oda.tavan - oda.zemin;
-    this.agacKur(oda.mobilya ?? [], tavanBoy);
+    this.agacKur(oda.mobilya ?? [], tavanBoy, [], [], komsu && { metin: `komsu ${a.komsuKat}`, kur: () => komsuParcalari(komsu, this.veri.zeminKotu, a.komsuKat) });
     // Tavan lambanın üstündeki gerçek yüzeydir (çatı arasında eğimlidir)
     const orta = this.lambaYeri();
     const vurus = this.tavanBul(orta[0], oda.zemin + 1.95, -orta[1]);
@@ -1382,6 +1489,7 @@ class OdaRenderi {
     const tavan = dis.kesik ? 2.2 : 2.7, yanan = this.esyaKur(this.oda.mobilya ?? [], tavan, a.aksam, a.aksam && a.led).isiklar.map((l) => ({ ...l, guc: l.guc * 1.9 })); // kesik evde tavan yok: sarkıt asılmaz
     if (a.tavanIsigi === false) lambalar = lambalar.filter((_, i) => !this.lambaliMi(dis.odalar[i], yanan));
     this.agacKur(this.oda.mobilya ?? [], tavan, lambalar, [], dis.kesik ? null : this.cevreKur(a));
+    if (this.yorunge) this.komsulariGizle([this.goz]);
     u.lambaIsik.value.set(42, 31, 20);
     this.lambalariYaz(lambalar, u.lambaIsik.value, yanan);
     const [desen, kRenk, kYer] = dis.kesik ? [] : (a.kaplama ?? '').split(',');
@@ -1417,11 +1525,10 @@ class OdaRenderi {
 
   // Dış çevre: ağaç, çit, araba, yürüyüş yolu; seçim değişmedikçe yeniden kurulmaz
   cevreKur(a, yol = null) {
-    const c = Object.fromEntries((a.cevre ?? '').split(',').filter(Boolean).map((x) => [x, true])), metin = JSON.stringify([c, yol, this.oda.halkalar]);
+    const c = Object.fromEntries((a.cevre ?? '').split(',').filter(Boolean).map((x) => [x, true])), komsu = this.gercekMi(a);
     if (!a.cevre) return null;
-    const p = cevreParcalari(c, { halka: this.oda.halkalar[0], odalar: this.oda.dis.odalar, zemin: this.veri.zeminKotu, parcalar: this.veri.parcalar, arsa: this.veri.arsa }, yol);
-    p.metin = metin;
-    return p;
+    const kur = () => [...cevreParcalari(c, { halka: this.oda.halkalar[0], odalar: this.oda.dis.odalar, zemin: this.veri.zeminKotu, parcalar: this.veri.parcalar, arsa: this.veri.arsa }, yol), ...(komsu ? komsuParcalari(komsu, this.veri.zeminKotu, a.komsuKat) : [])];
+    return { metin: JSON.stringify([c, yol, this.oda.halkalar, a.komsuKat]), kur };
   }
 
   // Kaplanan cephenin kot aralığı: yer 'zemin' ilk kat, 'ust' onun üstü, yoksa hepsi
@@ -1468,8 +1575,8 @@ class OdaRenderi {
   yorungeyeKoy() {
     const y = this.yorunge;
     this.yorungeSinirla(y);
-    const c = Math.cos(y.yuk) * y.uzak;
-    Object.assign(this.goz, { x: y.x + Math.cos(y.aci) * c, y: y.y + Math.sin(y.aci) * c, z: y.z + Math.sin(y.yuk) * y.uzak, aci: y.aci + Math.PI, egim: -y.yuk });
+    Object.assign(this.goz, yorungeYeri(y), { aci: y.aci + Math.PI, egim: -y.yuk });
+    if (this.is?.tur !== 'video') this.komsulariGizle([this.goz], !this.hedefKam);
   }
 
   yorungeSinirla(y) {
@@ -1782,6 +1889,9 @@ class OdaRenderi {
     const is = this.is;
     this.hedefKam = null; this.hizliVar = false;
     const i = is.isler[is.sira], k = i.kareler[is.kare];
+    if (is.tur === 'video' && !i.gezi && is.kare === 0 && this.oda.dis) {
+      this.komsulariGizle(i.kareler.filter((_, n) => n % 6 === 0 || n === i.kareler.length - 1).map((q) => yorungeYeri({ x: q[0], y: q[1], z: this.oda.dis.hedefZ, aci: q[2], yuk: q[3] ?? 0, uzak: q[4] ?? 0 })));
+    }
     if (i.gezi) this.geziKaresi(k, i.gezi.acilar[is.kare]); else if (i.burada) this.goz = { ...this.geri.goz }; else this.yerles(...k);
     this.son = { w: Math.round(is.w * oran), h: Math.round(is.h * oran), n };
     this.kip = is.tur === 'video' ? 'video' : 'render';
@@ -1794,7 +1904,8 @@ class OdaRenderi {
     if (is.tur !== 'video') {
       this.kip = 'bitti';
       this.goster();
-      this.tuval.toBlob((b) => {
+      if (this.gercek) is.kaynak = KAYNAK;
+      (is.tur === '360' ? this.tuval : this.kaynakli()).toBlob((b) => {
         if (!b) return this.bildir({ durum: 'hata', mesaj: 'Görüntü dosyaya çevrilemedi.' });
         is.dosyalar.push({ ad: is.tur === '360' ? i.yazi : i.ad, blob: b, yon: this.goz.aci });
         is.biten++;
@@ -1822,6 +1933,7 @@ class OdaRenderi {
     const { tuval, w, h, kare, yazi, yazici } = this.is, c = tuval.getContext('2d'), sinir = (v) => Math.max(0, Math.min(1, v));
     c.globalAlpha = 1;
     c.drawImage(this.tuval, 0, 0, w, h);
+    this.kaynakYaz(c, w, h);
     const y = i.yazilar ? i.yazilar.findLast((v) => v.kare <= kare) : { kare: 0, yazi: i.yazi }, gecen = kare - (y?.kare ?? 0);
     const gorunen = yazi && y ? sinir((gecen - 8) / 10) * sinir((76 - gecen) / 14) : 0;
     if (gorunen > 0) {
@@ -1853,7 +1965,7 @@ class OdaRenderi {
       } else {
         if (!is.dosyalar.length) return this.bildir({ durum: 'onizleme' });
         if (is.tur === '360') {
-          indir(await gezintiSayfasi(is.dosyalar), is.ad);
+          indir(await gezintiSayfasi(is.dosyalar, is.kaynak), is.ad);
           return this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${is.dosyalar.length} yerin 360° gezinti sayfası indirildi` });
         }
         indir(await zipYap(is.dosyalar), is.ad);
@@ -2262,9 +2374,28 @@ class OdaRenderi {
     this.hizliHedef = null;
   }
 
+  // Gerçek çevre görünüyorsa sağ alta harita kaynağını yazar
+  kaynakYaz(c, w, h) {
+    if (!this.gercek) return;
+    c.save();
+    c.globalAlpha = 0.85; c.font = `${Math.max(9, Math.round(h * 0.017))}px "Segoe UI", Arial, sans-serif`;
+    c.textAlign = 'right'; c.textBaseline = 'alphabetic'; c.shadowColor = 'rgba(0,0,0,0.8)'; c.shadowBlur = h * 0.006; c.fillStyle = '#fff';
+    c.fillText(KAYNAK, w - h * 0.015, h - h * 0.015);
+    c.restore();
+  }
+
+  kaynakli() {
+    if (!this.gercek) return this.tuval;
+    const t = document.createElement('canvas'), c = t.getContext('2d');
+    t.width = this.tuval.width; t.height = this.tuval.height;
+    c.drawImage(this.tuval, 0, 0);
+    this.kaynakYaz(c, t.width, t.height);
+    return t;
+  }
+
   bitir(sure) {
     this.kip = 'bitti';
-    this.tuval.toBlob((b) => {
+    this.kaynakli().toBlob((b) => {
       if (!b) return this.bildir({ durum: 'hata', mesaj: 'Görüntü dosyaya çevrilemedi.' });
       indir(b, this.son.ad);
       this.bildir({ durum: 'bitti', sure });
@@ -2288,7 +2419,7 @@ class OdaRenderi {
 function ucgenle(parcalar) {
   const g = parcalar.map(({ m, geo }) => ({ no: MALZEME.indexOf(m), geo: geo.index ? geo.toNonIndexed() : geo }));
   const n = g.reduce((t, p) => t + p.geo.attributes.position.count, 0);
-  const s = { konum: new Float32Array(3 * n), normal: new Float32Array(3 * n), malzeme: new Float32Array(n) };
+  const s = { konum: new Float32Array(3 * n), normal: new Float32Array(3 * n), malzeme: new Float32Array(n), adet: g.map((p) => p.geo.attributes.position.count) };
   let i = 0;
   for (const { no, geo } of g) {
     s.konum.set(geo.attributes.position.array, 3 * i);
@@ -2297,6 +2428,20 @@ function ucgenle(parcalar) {
     geo.dispose();
   }
   return s;
+}
+
+const yorungeYeri = (y) => ({ x: y.x + Math.cos(y.aci) * Math.cos(y.yuk) * y.uzak, y: y.y + Math.sin(y.aci) * Math.cos(y.yuk) * y.uzak, z: y.z + Math.sin(y.yuk) * y.uzak });
+
+// Nokta halkanın içinde ya da sınırına [pay] metreden yakın mı
+function icindeMi(halka, x, y, pay = 0) {
+  let ic = false;
+  for (let i = 0; i < halka.length; i++) {
+    const a = halka[i], b = halka[(i + 1) % halka.length], ex = b[0] - a[0], ey = b[1] - a[1];
+    if ((a[1] > y) !== (b[1] > y) && x < ex * (y - a[1]) / ey + a[0]) ic = !ic;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * ex + (y - a[1]) * ey) / (ex * ex + ey * ey || 1)));
+    if (Math.hypot(x - a[0] - t * ex, y - a[1] - t * ey) < pay) return true;
+  }
+  return ic;
 }
 
 const geometri = (p) => (p.kesit ? kesitGeometrisi(p) : planGeometrisi(p));

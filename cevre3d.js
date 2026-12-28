@@ -14,6 +14,12 @@ function icinde(halka, x, y) {
   return ic;
 }
 
+// Gerçek çevre (OpenStreetMap, motorun arsa.cevre bilgisi): komşu binalar sade kütle, yollar asfalt. Katı yazmayan bina [kat] katlı sayılır.
+export function komsuParcalari(cevre, z, kat = 2) {
+  const plan = (m, p, z0, z1) => ({ m, geo: planGeometrisi({ dis: p.dis, delikler: p.delikler, z0, z1 }) });
+  return [...cevre.binalar.map((b) => plan('komsu', b, z - 0.3, z + (b.boy ?? (b.kat ?? kat) * 3 + 0.4))), ...cevre.yollar.map((y) => plan('asfalt', y, z - 0.05, z + 0.01))];
+}
+
 // secim: {arsa, agac, cit, araba, yol}; bina: {halka: [[x, y]] kutu, odalar, zemin, parcalar, arsa: motorun arsa bilgisi}; gezi: kesintisiz gezide kameranın geçtiği [x, y] noktaları
 export function cevreParcalari(secim, bina, gezi = null) {
   const parcalar = [], z = bina.zemin, xs = bina.halka.map((p) => p[0]), ys = bina.halka.map((p) => p[1]);
@@ -96,10 +102,11 @@ export function cevreParcalari(secim, bina, gezi = null) {
     arsa.sinir.forEach((a, i) => {
       const h = hat(a, arsa.sinir[(i + 1) % arsa.sinir.length]);
       if (arsa.yol?.kenar === i) {
+        const [bas, son] = (secim.gercek && arsa.cevre?.yol_ara) || [-180, h.boy + 180]; // gerçek çevrede sokağın kendi boyu
         const w = arsa.yol.genislik, kal = Math.min(1.5, w * 0.18);
-        h.kutu('yol', -180, h.boy + 180, 0.02, kal, -0.05, 0.05);
-        h.kutu('asfalt', -180, h.boy + 180, kal, w - kal, -0.05, 0.012);
-        h.kutu('yol', -180, h.boy + 180, w - kal, w, -0.05, 0.05);
+        h.kutu('yol', bas, son, 0.02, kal, -0.05, 0.05);
+        h.kutu('asfalt', bas, son, kal, w - kal, -0.05, 0.012);
+        h.kutu('yol', bas, son, w - kal, w, -0.05, 0.05);
         for (const g of arsa.girisler) if (g.tur === 'otopark') h.kutu('yol', g.t * h.boy - 1.5, g.t * h.boy + 1.5, -0.6, 0.02, -0.05, 0.02);
       } else if (!secim.cit) h.kutu('subasman', 0, h.boy, -0.05, 0.05, -0.1, 0.12);
     });

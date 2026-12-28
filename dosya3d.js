@@ -53,10 +53,10 @@ async function kureBilgisi(blob) {
 const adresi = (blob) => new Promise((tamam, hata) => { const o = new FileReader(); o.onload = () => tamam(o.result); o.onerror = () => hata(o.error); o.readAsDataURL(blob); });
 
 // 360° gezinti: resimleri de içinde taşıyan tek HTML sayfası; internet ve program istemez, telefonda parmakla çevrilir. yerler: [{ad, blob}]
-export async function gezintiSayfasi(yerler) {
+export async function gezintiSayfasi(yerler, kaynak = '') {
   const resimler = [];
   for (const { ad, blob } of yerler) resimler.push({ ad, resim: await adresi(await kureBilgisi(blob)) });
-  return new Blob([SAYFA.replace('/*YERLER*/', () => JSON.stringify(resimler).replaceAll('<', '\\u003c'))], { type: 'text/html' });
+  return new Blob([SAYFA.replace('/*YERLER*/', () => JSON.stringify(resimler).replaceAll('<', '\\u003c')).replace('/*KAYNAK*/', kaynak)], { type: 'text/html' });
 }
 
 const SAYFA = `<!DOCTYPE html>
@@ -69,7 +69,7 @@ button,a{flex:none;border:1px solid #fff6;border-radius:18px;background:#0008;co
 button[aria-pressed=true]{background:#fff;color:#111}
 #ust{position:fixed;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:center;pointer-events:none;text-shadow:0 1px 4px #000}
 #ust a{pointer-events:auto}
-</style></head><body><canvas></canvas><div id="ust"><b></b><a download>Resmi indir</a></div><nav></nav>
+</style></head><body><canvas></canvas><small style="position:fixed;right:12px;bottom:64px;opacity:.8;text-shadow:0 1px 3px #000;pointer-events:none">/*KAYNAK*/</small><div id="ust"><b></b><a download>Resmi indir</a></div><nav></nav>
 <script>
 const YERLER = /*YERLER*/;
 const t = document.querySelector('canvas'), gl = t.getContext('webgl'), nav = document.querySelector('nav'), ad = document.querySelector('b'), indir = document.querySelector('a');

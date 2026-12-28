@@ -104,6 +104,8 @@ class Goruntuleyici {
     this.sahne.add(this.vurguGrubu);
     this.eksenler = new THREE.Group();
     this.sahne.add(this.eksenler);
+    this.arsa = new THREE.Group();
+    this.sahne.add(this.arsa);
     this.gizliKatlar = new Set();
     this.tuglaAcik = { value: 0 }; // bütün duvar malzemeleri paylaşır
 
@@ -167,6 +169,7 @@ class Goruntuleyici {
     this.katGorunurlugu();
     if (!yeniModel) return;
     this.eksenleriKur(veri.koordinat ?? { x0: 0, y0: 0, z0: 0 });
+    this.arsayiKur(veri.arsa, veri.koordinat?.z0 ?? 0);
     this.sigdir();
   }
 
@@ -265,7 +268,7 @@ class Goruntuleyici {
   }
 
   // Ekranda hep aynı boyda duran yazı
-  yazi(metin, renk, konum, boy) {
+  yazi(metin, renk, konum, boy, grup = this.eksenler) {
     const t = document.createElement('canvas');
     const c = t.getContext('2d');
     const yaziTipi = '600 48px Arial, sans-serif';
@@ -285,11 +288,41 @@ class Goruntuleyici {
     s.scale.set(boy * t.width / t.height, boy, 1);
     s.position.copy(konum);
     s.renderOrder = 11;
-    this.eksenler.add(s);
+    grup.add(s);
   }
 
   tuglaGoster(acik) {
     this.tuglaAcik.value = acik ? 1 : 0;
+  }
+
+  // Vaziyet planından okunan parsel, yol, kenar boyları (m) ve kuzey oku; kesitten ve sığdırmadan etkilenmez
+  arsayiKur(a, z) {
+    this.temizle(this.arsa);
+    if (!a) return;
+    const yer = ([x, y], h = 0) => new THREE.Vector3(x, z + h, -y);
+    const alan = (halka, renk, opaklik, h) => {
+      const geo = new THREE.ShapeGeometry(new THREE.Shape(halka.map(([x, y]) => new THREE.Vector2(x, y)))).rotateX(-Math.PI / 2).translate(0, z + h, 0);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: renk, transparent: true, opacity: opaklik, side: THREE.DoubleSide, depthWrite: false }));
+      this.arsa.add(m);
+    };
+    alan(a.sinir, 0x5f8f4e, 0.28, 0.004);
+    this.arsa.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(a.sinir.map((n) => yer(n, 0.02))), new THREE.LineBasicMaterial({ color: 0xffd43b })));
+    a.sinir.forEach((p, i) => {
+      const q = a.sinir[(i + 1) % a.sinir.length], b = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(q[1] - p[1]) / b, (p[0] - q[0]) / b]; // n: dışarı
+      this.yazi(`${b.toFixed(2).replace('.', ',')} m`, 0xffd43b, yer([(p[0] + q[0]) / 2 + n[0] * 0.7, (p[1] + q[1]) / 2 + n[1] * 0.7]), 0.026, this.arsa);
+      if (a.yol?.kenar !== i) return;
+      const u = [(q[0] - p[0]) / b, (q[1] - p[1]) / b], k = (s, t) => [p[0] + u[0] * s + n[0] * t, p[1] + u[1] * s + n[1] * t], w = a.yol.genislik;
+      alan([k(-15, 0), k(b + 15, 0), k(b + 15, w), k(-15, w)], 0x6c7077, 0.45, 0.002);
+      this.yazi('YOL', 0xd5d9df, yer(k(b / 2, w / 2)), 0.032, this.arsa);
+    });
+    const r = a.kuzey * Math.PI / 180, yon = [Math.cos(r), Math.sin(r)], xs = a.sinir.map((n) => n[0]), ys = a.sinir.map((n) => n[1]);
+    const o = [Math.max(...xs) + 4, Math.max(...ys) + 2], uc = [o[0] + yon[0] * 3, o[1] + yon[1] * 3];
+    this.arsa.add(new THREE.ArrowHelper(new THREE.Vector3(yon[0], 0, -yon[1]), yer(o, 0.05), 3, 0xff6b6b, 0.9, 0.5));
+    this.yazi('K', 0xff6b6b, yer([uc[0] + yon[0] * 0.7, uc[1] + yon[1] * 0.7], 0.05), 0.045, this.arsa);
+  }
+
+  arsayiGoster(gorunur) {
+    this.arsa.visible = gorunur;
   }
 
   eksenleriGoster(gorunur) {
@@ -341,6 +374,7 @@ class Goruntuleyici {
     this.temizle();
     this.temizle(this.vurguGrubu);
     this.temizle(this.eksenler);
+    this.temizle(this.arsa);
     this.ciz.dispose();
     this.ciz.domElement.remove();
   }

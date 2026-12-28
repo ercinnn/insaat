@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 import { mobilyaParcalari } from './mobilya3d.js?v=5';
-import { cevreParcalari } from './cevre3d.js?v=1';
+import { cevreParcalari } from './cevre3d.js?v=2';
 import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=2';
 
 const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tezgah_fayansi', 'supurgelik', 'kapi', 'dograma', 'metal', 'mermer', 'sap',
@@ -1405,7 +1405,7 @@ class OdaRenderi {
   cevreKur(a, yol = null) {
     const c = Object.fromEntries((a.cevre ?? '').split(',').filter(Boolean).map((x) => [x, true])), metin = JSON.stringify([c, yol, this.oda.halkalar]);
     if (!a.cevre) return null;
-    const p = cevreParcalari(c, { halka: this.oda.halkalar[0], odalar: this.oda.dis.odalar, zemin: this.veri.zeminKotu, parcalar: this.veri.parcalar }, yol);
+    const p = cevreParcalari(c, { halka: this.oda.halkalar[0], odalar: this.oda.dis.odalar, zemin: this.veri.zeminKotu, parcalar: this.veri.parcalar, arsa: this.veri.arsa }, yol);
     p.metin = metin;
     return p;
   }

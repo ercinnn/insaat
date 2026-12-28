@@ -1,4 +1,5 @@
-// Dış cephe renderının çevresi: ağaç, çit, araba ve yürüyüş yolu. Hepsi örnektir, çizimden okunmaz; ön cephe −y yönündedir.
+// Dış cephe renderının çevresi: ağaç, çit, araba ve yürüyüş yolu. Ön cephe −y yönündedir. Vaziyet planı okunduysa (arsa) parsel sınırı, yol,
+// ağaç ve otopark yerleri oradan gelir; okunmadıysa hepsi örnektir.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { planGeometrisi } from './geometri3d.js';
@@ -13,55 +14,105 @@ function icinde(halka, x, y) {
   return ic;
 }
 
-// secim: {agac, cit, araba, yol}; bina: {halka: [[x, y]] kutu, odalar, zemin, parcalar}; gezi: kesintisiz gezide kameranın geçtiği [x, y] noktaları
+// secim: {arsa, agac, cit, araba, yol}; bina: {halka: [[x, y]] kutu, odalar, zemin, parcalar, arsa: motorun arsa bilgisi}; gezi: kesintisiz gezide kameranın geçtiği [x, y] noktaları
 export function cevreParcalari(secim, bina, gezi = null) {
   const parcalar = [], z = bina.zemin, xs = bina.halka.map((p) => p[0]), ys = bina.halka.map((p) => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   const ekle = (m, geo) => parcalar.push({ m, geo });
   const kutu = (m, ax, ay, bx, by, alt, ust) => ekle(m, new THREE.BoxGeometry(bx - ax, ust - alt, by - ay).translate((ax + bx) / 2, z + (alt + ust) / 2, -(ay + by) / 2));
   const uzak = (x, y) => (gezi ? Math.min(...gezi.map((p) => Math.hypot(p[0] - x, p[1] - y))) : Infinity);
+  const arsa = secim.arsa ? bina.arsa : null;
+  // Parselin [x, y] noktasından (dx, dy) yönünde sınıra uzaklığı
+  const sinira = (x, y, dx, dy) => arsa ? Math.min(...arsa.sinir.map((a, i) => {
+    const b = arsa.sinir[(i + 1) % arsa.sinir.length], ex = b[0] - a[0], ey = b[1] - a[1], p = dx * ey - dy * ex;
+    if (Math.abs(p) < 1e-9) return Infinity;
+    const t = ((a[0] - x) * ey - (a[1] - y) * ex) / p, s = ((a[0] - x) * dy - (a[1] - y) * dx) / p;
+    return t > 0 && s >= -1e-6 && s <= 1 + 1e-6 ? t : Infinity;
+  })) : Infinity;
+  // Plandaki yaya girişlerinin x'i (yol kenarında)
+  const girisler = () => {
+    const a = arsa.sinir[arsa.yol?.kenar], b = arsa.sinir[(arsa.yol?.kenar + 1) % arsa.sinir.length];
+    return a ? arsa.girisler.filter((q) => q.tur === 'yaya').map((q) => a[0] + (b[0] - a[0]) * q.t) : [];
+  };
+  // Kapı yolunun bittiği yer: parselin ön sınırı, arsa yoksa örnek bahçenin önü
+  const onu = (x, y) => { const t = sinira(x, y, 0, -1); return Number.isFinite(t) ? y - t : y0 - ON; };
+  const yanPay = (x, y, dx, dy, d) => { const t = sinira(x, y, dx, dy); return Number.isFinite(t) ? Math.min(d, Math.max(t - 0.95, 0.7)) : d; };
   const kapilar = secim.yol || secim.cit ? disKapilar(bina) : [], yollar = [];
   for (const k of kapilar) { // kapıdan dışarı, sonra ön bahçe sınırına
     const g = 0.65, dik = k.ny < -0.7;
-    if (dik) yollar.push([k.x - g, y0 - ON, k.x + g, k.y - 0.1]);
-    else {
-      const u = Math.abs(k.nx) > 0.7 ? (k.nx > 0 ? x1 + 1.5 : x0 - 1.5) : (k.x > (x0 + x1) / 2 ? x1 + 1.5 : x0 - 1.5), v = Math.abs(k.nx) > 0.7 ? k.y : y1 + 1.5;
-      if (Math.abs(k.nx) <= 0.7) yollar.push([k.x - g, k.y + 0.1, k.x + g, v + g]);
-      yollar.push([Math.min(k.x, u - g), v - g, Math.max(k.x, u + g), v + g], [u - g, y0 - ON, u + g, v]);
+    if (dik) {
+      // Önünde araba duruyorsa yol, arabanın arkasından plandaki en yakın "GİRİŞ"e döner
+      const oto = arsa?.arabalar.find((p) => p.y < k.y && Math.abs(p.x - k.x) < 2.6 + g), serit = oto && oto.y + 1.4 + g;
+      const giris = oto && serit < k.y - 0.6 ? girisler().filter((u) => !arsa.arabalar.some((p) => Math.abs(p.x - u) < 2.4 + g)).sort((p, q) => Math.abs(p - k.x) - Math.abs(q - k.x))[0] : undefined;
+      if (giris === undefined) yollar.push([k.x - g, onu(k.x, k.y), k.x + g, k.y - 0.1]);
+      else yollar.push([k.x - g, serit - g, k.x + g, k.y - 0.1], [Math.min(k.x, giris) - g, serit - g, Math.max(k.x, giris) + g, serit + g], [giris - g, onu(giris, serit), giris + g, serit]);
+    }
+    else if (Math.abs(k.nx) > 0.7) {
+      const u = arsa ? k.x + k.nx * yanPay(k.x, k.y, k.nx, 0, 2) : k.nx > 0 ? x1 + 1.5 : x0 - 1.5, v = k.y;
+      yollar.push([Math.min(k.x, u - g), v - g, Math.max(k.x, u + g), v + g], [u - g, onu(u, v), u + g, v]);
+    } else {
+      const sag = k.x > (x0 + x1) / 2, v = arsa ? k.y + yanPay(k.x, k.y, 0, 1, 1.5) : y1 + 1.5, u = sag ? x1 + yanPay(x1, v, 1, 0, 1.5) : x0 - yanPay(x0, v, -1, 0, 1.5);
+      yollar.push([k.x - g, k.y + 0.1, k.x + g, v + g], [Math.min(k.x, u - g), v - g, Math.max(k.x, u + g), v + g], [u - g, onu(u, v), u + g, v]);
     }
   }
   if (secim.yol) yollar.forEach(([a, b, c, d], i) => kutu('yol', a, b, c, d, -0.05, 0.03 + i * 0.0015)); // üst üste gelenler titremesin
 
-  if (secim.araba) {
+  if (arsa) arsaKur();
+  else if (secim.araba) {
     kutu('yol', x0 - 180, y0 - ON - 1.7, x1 + 180, y0 - ON - 0.2, -0.05, 0.05);
     kutu('asfalt', x0 - 180, y0 - ON - 8, x1 + 180, y0 - ON - 1.7, -0.05, 0.012);
     araba(ekle, x0 + (x1 - x0) * 0.14, y0 - ON - 2.8, z + 0.012);
   }
 
   if (secim.cit) {
-    const kose = [[x0 - YAN, y0 - ON], [x1 + YAN, y0 - ON], [x1 + YAN, y1 + ON], [x0 - YAN, y1 + ON]];
+    const kose = arsa?.sinir ?? [[x0 - YAN, y0 - ON], [x1 + YAN, y0 - ON], [x1 + YAN, y1 + ON], [x0 - YAN, y1 + ON]];
     kose.forEach((a, i) => {
-      const b = kose[(i + 1) % 4], yatay = i % 2 === 0, s0 = Math.min(a[yatay ? 0 : 1], b[yatay ? 0 : 1]), s1 = Math.max(a[yatay ? 0 : 1], b[yatay ? 0 : 1]), c = a[yatay ? 1 : 0];
-      // yolun geçtiği yer açık kalır
-      const bos = i === 0 ? yollar.filter((y) => y[1] <= y0 - ON + 0.01).map((y) => [y[0] - 0.05, y[2] + 0.05]).sort((p, q) => p[0] - q[0]) : [];
-      let bas = s0;
-      for (const [p, q] of [...bos, [s1, s1]]) { if (p - bas > 0.3) citParcasi(bas, p, c, yatay); bas = Math.max(bas, q); }
+      const h = hat(a, kose[(i + 1) % kose.length]), onde = arsa ? arsa.yol?.kenar === i : i === 0;
+      // yürüyüş yolunun ve otopark girişinin geçtiği yer açık kalır
+      const bos = onde ? [...yollar.filter((y) => Math.abs(h.dik((y[0] + y[2]) / 2, y[1])) < 0.4).map((y) => { const t = h.boyunca((y[0] + y[2]) / 2, y[1]); return [t - 0.7, t + 0.7]; }),
+        ...(arsa?.girisler ?? []).filter((g) => g.tur === 'otopark' || !secim.yol).map((g) => { const p = g.tur === 'otopark' ? 1.5 : 0.6; return [g.t * h.boy - p, g.t * h.boy + p]; })].sort((p, q) => p[0] - q[0]) : [];
+      let bas = 0;
+      for (const [p, q] of [...bos, [h.boy, h.boy]]) { if (Math.min(p, h.boy) - bas > (arsa ? 0.8 : 0.3)) citParcasi(h, bas, Math.min(p, h.boy)); bas = Math.max(bas, q); }
     });
   }
-  function citParcasi(a, b, c, yatay) {
+  // a → b hattı: boyunca s, dışına t kadar giden noktalar (dış, saat yönünün tersine dizili sınırda sağdadır)
+  function hat(a, b) {
+    const boy = Math.hypot(b[0] - a[0], b[1] - a[1]), u = [(b[0] - a[0]) / boy, (b[1] - a[1]) / boy], n = [u[1], -u[0]];
+    const nokta = (s, t) => [a[0] + u[0] * s + n[0] * t, a[1] + u[1] * s + n[1] * t];
+    return { boy, nokta, boyunca: (x, y) => (x - a[0]) * u[0] + (y - a[1]) * u[1], dik: (x, y) => (x - a[0]) * n[0] + (y - a[1]) * n[1],
+      kutu: (m, s0, s1, t0, t1, alt, ust) => ekle(m, planGeometrisi({ dis: [nokta(s0, t1), nokta(s1, t1), nokta(s1, t0), nokta(s0, t0)].reverse(), z0: z + alt, z1: z + ust })) };
+  }
+  function citParcasi(h, a, b) {
     const adet = Math.max(1, Math.round((b - a) / 2.2)), w = (b - a) / adet;
-    const k = (m, p, q, kal, alt, ust) => {
-      if (gezi && uzak(yatay ? (p + q) / 2 : c, yatay ? c : (p + q) / 2) < 1.2) return;
-      if (yatay) kutu(m, p, c - kal, q, c + kal, alt, ust); else kutu(m, c - kal, p, c + kal, q, alt, ust);
-    };
+    const k = (m, p, q, kal, alt, ust) => { if (!gezi || uzak(...h.nokta((p + q) / 2, 0)) >= 1.2) h.kutu(m, p, q, -kal, kal, alt, ust); };
     for (let i = 0; i < adet; i++) {
       k('subasman', a + i * w, a + (i + 1) * w, 0.09, -0.1, 0.4);
       for (let j = 0; j < 5; j++) k('ceviz', a + i * w + 0.03, a + (i + 1) * w - 0.03, 0.012, 0.47 + j * 0.135, 0.575 + j * 0.135);
     }
     for (let i = 0; i <= adet; i++) k('dograma', a + i * w - 0.03, a + i * w + 0.03, 0.03, 0.4, 1.16);
   }
+  // Parsel sınırı (çit yoksa alçak bordür), yol kenarında kaldırım ve asfalt, otopark yerleri
+  function arsaKur() {
+    arsa.sinir.forEach((a, i) => {
+      const h = hat(a, arsa.sinir[(i + 1) % arsa.sinir.length]);
+      if (arsa.yol?.kenar === i) {
+        const w = arsa.yol.genislik, kal = Math.min(1.5, w * 0.18);
+        h.kutu('yol', -180, h.boy + 180, 0.02, kal, -0.05, 0.05);
+        h.kutu('asfalt', -180, h.boy + 180, kal, w - kal, -0.05, 0.012);
+        h.kutu('yol', -180, h.boy + 180, w - kal, w, -0.05, 0.05);
+        for (const g of arsa.girisler) if (g.tur === 'otopark') h.kutu('yol', g.t * h.boy - 1.5, g.t * h.boy + 1.5, -0.6, 0.02, -0.05, 0.02);
+      } else if (!secim.cit) h.kutu('subasman', 0, h.boy, -0.05, 0.05, -0.1, 0.12);
+    });
+    for (const p of arsa.arabalar) {
+      const r = p.aci * Math.PI / 180, u = [Math.cos(r), Math.sin(r)], h = hat([p.x - u[0] * 2.6, p.y - u[1] * 2.6], [p.x + u[0] * 2.6, p.y + u[1] * 2.6]);
+      h.kutu('yol', 0, h.boy, -1.3, 1.3, -0.05, 0.018);
+      if (secim.araba && uzak(p.x, p.y) > 2.8) araba((m, geo) => ekle(m, geo.rotateY(r).translate(p.x, 0, -p.y)), 0, 0, z + 0.018);
+    }
+  }
 
-  if (secim.agac) {
+  if (secim.agac && arsa?.agaclar.length) {
+    arsa.agaclar.forEach((a, i) => { if (uzak(a.x, a.y) > 1.8) agac(ekle, a.x, a.y, z, 3.6 + 0.8 * rasgele(91 + i * 37)(), 17 + i * 31); });
+  } else if (secim.agac) {
     // Köşelere ve arkaya: ön cephe açık kalır
     const yerler = [[x0 - 2.6, y0 - 2.6, 4.6], [x1 + 2.7, y0 - 3, 5.2], [x0 - 2.4, y1 + 3, 6.4], [x0 + (x1 - x0) * 0.42, y1 + 3.6, 5.8], [x1 + 2.2, y1 + 2.8, 6.8]];
     yerler.forEach(([x, y, boy], i) => { if (uzak(x, y) > 2.4 && !yolda(x, y, 0.4)) agac(ekle, x, y, z, boy, 17 + i * 31); });

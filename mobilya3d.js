@@ -5,7 +5,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { planGeometrisi } from './geometri3d.js';
 
 class Kurucu {
-  constructor() { this.parcalar = []; this.donusum = new THREE.Matrix4(); }
+  constructor() { this.parcalar = []; this.isiklar = []; this.donusum = new THREE.Matrix4(); }
 
   yer(e) {
     // plan yönü (cos a, sin a) dünyada (cos a, 0, -sin a): +z oraya döner
@@ -29,6 +29,19 @@ class Kurucu {
   boru(m, r, noktalar) {
     const egri = new THREE.CatmullRomCurve3(noktalar.map((n) => new THREE.Vector3(...n)), false, 'catmullrom', 0.2);
     this.ekle(m, new THREE.TubeGeometry(egri, noktalar.length * 5, r, 10));
+  }
+
+  // Yanan lamba: r yarıçaplı küre; yarim verilirse eşyanın eni boyunca iki yana o kadar uzanan çizgi. guc: ışık şiddeti
+  isik(x, y, z, r, guc, yarim = 0) {
+    const yer = new THREE.Vector3(x, y, z).applyMatrix4(this.donusum), uc = new THREE.Vector3(x + yarim, y, z).applyMatrix4(this.donusum).sub(yer);
+    this.isiklar.push({ yer: yer.toArray(), yarim: uc.toArray(), r, guc });
+  }
+
+  // Tek yüzlü cam levha: izleyici levhayı ince cam sayar, iki yüzü olsaydı iki kez yansıtırdı. yon: baktığı eksen
+  cam(en, boy, x, y, z, yon = 'z') {
+    const g = new THREE.PlaneGeometry(en, boy);
+    if (yon === 'x') g.rotateY(Math.PI / 2); else if (yon === 'y') g.rotateX(-Math.PI / 2);
+    this.ekle('cam_esya', g, x, y, z);
   }
 
   // Döndürülmüş kesit, z yönünde basık olabilir: kase, klozet
@@ -127,6 +140,7 @@ const ESYA = {
       k.silindir('pirinc', 0.022, 0.08, x, h + 0.19, 0, 0.012);
       k.tornala('pirinc', [[0.155, 0.02], [0.15, 0.07], [0.12, 0.13], [0.07, 0.175], [0.02, 0.195], [0, 0.195], [0, 0.189], [0.02, 0.189], [0.066, 0.169], [0.114, 0.126], [0.144, 0.068], [0.15, 0.02], [0.155, 0.02]], x, h, 0);
       k.ekle('opal', new THREE.SphereGeometry(0.075, 28, 18), x, h + 0.075, 0);
+      k.isik(x, h + 0.075, 0, 0.08, 1.5);
     }
   },
   sandalye(k, { en, der }) {
@@ -189,7 +203,7 @@ const ESYA = {
     k.kutu('koyu', w + 0.02, 0.77, 0.012, 0, 1.09, arka + 0.012, 0.003);
     k.kutu('ayna', w, 0.75, 0.004, 0, 1.1, arka + 0.0215);
   },
-  dus(k, { en, der }) {
+  dus(k, { en, der, acik = [] }) {
     k.kutu('porselen', en, 0.035, der, 0, 0, 0, 0.008);
     for (const s of [-1, 1]) { k.kutu('porselen', en, 0.07, 0.04, 0, 0, s * (der / 2 - 0.02), 0.012); k.kutu('porselen', 0.04, 0.07, der, s * (en / 2 - 0.02), 0, 0, 0.012); }
     k.silindir('krom', 0.045, 0.006, 0, 0.035, 0);
@@ -197,6 +211,15 @@ const ESYA = {
     k.boru('krom', 0.011, [[0, 0.98, a + 0.05], [0, 1.6, a + 0.05], [0, 2.08, a + 0.05], [0, 2.14, a + 0.12], [0, 2.14, a + 0.36]]);
     k.silindir('krom', 0.11, 0.012, 0, 2.115, a + 0.36);
     k.kutu('krom', 0.24, 0.04, 0.045, 0, 0.98, a + 0.045, 0.012);
+    // Duşakabin: duvara dayanmayan yanlara 2 m'lik cam, üstünde ve altında ince profil
+    for (const y of acik) {
+      const yan = y === 'z' ? 0 : y === 'x' ? 1 : -1, boy = yan ? der : en, yer = (yan ? en : der) / 2 - 0.02;
+      const parca = (m, uz, h, kal, u, t) => (yan ? k.kutu(m, kal, h, uz, yan * yer, t, u) : k.kutu(m, uz, h, kal, u, t, yer));
+      k.cam(boy - 0.02, 1.9, yan * yer, 1.02, yan ? 0 : yer, yan ? 'x' : 'z');
+      parca('krom', boy, 0.025, 0.025, 0, 1.97); parca('krom', boy, 0.015, 0.02, 0, 0.066);
+      for (const u of [-1, 1]) parca('krom', 0.02, 1.92, 0.022, u * (boy / 2 - 0.01), 0.07);
+      if (!yan || !acik.includes('z')) for (const u of [-1, 1]) k.kutu('krom', yan ? 0.012 : 0.02, 0.4, yan ? 0.02 : 0.012, yan ? yan * (yer + u * 0.03) : boy * 0.3, 0.9, yan ? boy * 0.3 : yer + u * 0.03, 0.004);
+    }
   },
   kuvet(k, { en, der }) {
     k.kutu('porselen', en, 0.12, der, 0, 0, 0, 0.01);
@@ -242,6 +265,77 @@ const ESYA = {
       k.boru('yaprak', 0.005, [[Math.cos(a) * 0.02, 0.32, Math.sin(a) * 0.02], [x * 0.5, 0.32 + boy * 0.65, z * 0.5], [x * 0.95, 0.32 + boy, z * 0.95]]);
     }
   },
+  cam_sehpa(k, { en, der }) { camMasa(k, en, der, 0.4); k.cam(en - 0.14, der - 0.14, 0, 0.13, 0, 'y'); },
+  cam_masa(k, { en, der }) { camMasa(k, en, der, 0.74); },
+  // Kornişten yere pencerenin iki yanında toplanmış perde, arada tül; önü z
+  perde(k, { en, tavan }) {
+    const ust = tavan - 0.05, yan = Math.max(0.2, Math.min(0.48, en * 0.17));
+    k.kutu('dolap', en, 0.045, 0.13, 0, ust, 0, 0.004);
+    for (const s of [-1, 1]) k.ekle('perde', pileli(yan, ust - 0.01, 0.034, 0.075), s * (en - yan) / 2, 0.012, 0.024);
+    k.ekle('tul', pileli(en - 0.06, ust - 0.01, 0.014, 0.09), 0, 0.012, -0.034);
+  },
+  // Duvara asılı tablo; geniş olan üç parçadır
+  tablo(k, { en, der }) {
+    const adet = en >= 1.3 ? 3 : 1, w = (en - (adet - 1) * 0.06) / adet, h = adet > 1 ? Math.min(0.95, w * 1.45) : Math.min(1, en * 0.72), alt = 1.55 - h / 2, z = -der / 2;
+    for (let i = 0; i < adet; i++) {
+      const x = (i - (adet - 1) / 2) * (w + 0.06), c = 0.016, p = Math.min(0.07, w * 0.12);
+      for (const s of [-1, 1]) { k.kutu('koyu', c, h, 0.03, x + s * (w - c) / 2, alt, z + 0.016); k.kutu('koyu', w, c, 0.03, x, s < 0 ? alt : alt + h - c, z + 0.016); }
+      k.kutu('carsaf', w - 2 * c, h - 2 * c, 0.012, x, alt + c, z + 0.008);
+      k.kutu('tablo', w - 2 * (c + p), h - 2 * (c + p), 0.004, x, alt + c + p, z + 0.0155);
+    }
+  },
+  // Üç ayaklı ayaklı lamba
+  lambader(k, { en, der }) {
+    const r = Math.min(en, der) / 2, ust = 1.32;
+    for (let i = 0; i < 3; i++) { const a = i * 2.094 + 0.5; k.boru('ceviz', 0.012, [[Math.cos(a) * r * 0.95, 0.005, Math.sin(a) * r * 0.95], [Math.cos(a) * r * 0.5, 0.65, Math.sin(a) * r * 0.5], [Math.cos(a) * 0.02, ust, Math.sin(a) * 0.02]]); }
+    k.silindir('pirinc', 0.03, 0.05, 0, ust - 0.03, 0);
+    abajur(k, 0, ust + 0.02, Math.min(0.23, r * 1.05), 0.3, 2.2);
+  },
+  // Üstünde durduğu eşyanın yüksekliğine konan lamba, vazo (ust: o yükseklik)
+  abajur(k, { en, der, ust = 0 }) {
+    const r = Math.min(en, der) / 2;
+    k.tornala('porselen', [[0, 0], [0.055, 0], [0.06, 0.01], [0.075, 0.07], [0.06, 0.14], [0.022, 0.19], [0.012, 0.22], [0, 0.22]], 0, ust, 0);
+    abajur(k, 0, ust + 0.2, Math.max(0.09, r), 0.19, 1.1);
+  },
+  vazo(k, { en, der, ust = 0 }) {
+    const o = Math.min(en, der) / 0.3;
+    k.tornala('porselen', [[0, 0], [0.045, 0], [0.07, 0.05], [0.075, 0.1], [0.05, 0.17], [0.028, 0.21], [0.034, 0.235], [0.027, 0.235], [0.021, 0.21], [0, 0.2]], 0, ust, 0, o, o);
+    const q = rasgele(23);
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4, u = (0.05 + 0.09 * q()) * o, h = ust + 0.36 + 0.2 * q(), x = Math.cos(a) * u, z = Math.sin(a) * u;
+      k.boru('yaprak', 0.0025, [[0, ust + 0.2, 0], [x * 0.4, ust + 0.3, z * 0.4], [x, h, z]]);
+      for (let j = 0; j < 3; j++) k.ekle('yaprak', new THREE.SphereGeometry(1, 6, 4).scale(0.014, 0.004, 0.034).rotateX(-0.7 + 0.5 * j).rotateY(a + j * 2), x * (0.7 + 0.15 * j), h - 0.03 * (2 - j), z * (0.7 + 0.15 * j));
+      if (i % 2) k.ekle('carsaf', new THREE.SphereGeometry(0.02, 8, 6), x, h + 0.012, z);
+    }
+  },
+  // İki duvar rafı: kitap, vazo, kutu
+  raf(k, { en, der }) {
+    const q = rasgele(5), renk = ['kumas', 'dolap', 'ortu', 'carsaf', 'koyu', 'ahsap'];
+    for (const [i, y] of [1.25, 1.62].entries()) {
+      k.kutu('ceviz', en, 0.028, der, 0, y, 0, 0.003);
+      const t = y + 0.028, yon = i ? 1 : -1;
+      let x = yon * (en / 2 - 0.05);
+      for (let j = 0; j < 8 && Math.abs(x) > en * 0.08; j++) { const w = 0.018 + 0.025 * q(); k.kutu(renk[Math.floor(q() * renk.length)], w - 0.002, 0.17 + 0.08 * q(), der * 0.72, x, t, 0); x -= yon * w; }
+      k.tornala(i ? 'pirinc' : 'porselen', [[0, 0], [0.04, 0], [0.058, 0.04], [0.05, 0.1], [0.02, 0.14], [0.026, 0.16], [0, 0.155]], -yon * en * 0.3, t, 0);
+      k.kutu('koyu', 0.13, 0.17, 0.012, -yon * en * 0.1, t, -der * 0.2, 0.002);
+      k.kutu('tablo', 0.105, 0.145, 0.003, -yon * en * 0.1, t + 0.012, -der * 0.2 + 0.0065);
+    }
+  },
+  aplik(k, { der }) {
+    const a = -der / 2;
+    k.kutu('pirinc', 0.07, 0.16, 0.015, 0, 1.68, a + 0.0075, 0.004);
+    k.boru('pirinc', 0.007, [[0, 1.74, a + 0.01], [0, 1.74, a + 0.06], [0, 1.77, a + 0.085]]);
+    k.silindir('opal', 0.042, 0.17, 0, 1.77, a + 0.085);
+    k.isik(0, 1.855, a + 0.085, 0.09, 0.9);
+  },
+  sarkit(k, { en, der, tavan }) {
+    const r = Math.min(en, der) / 2, h = Math.min(1.62, tavan - 0.6);
+    k.silindir('koyu', 0.05, 0.02, 0, tavan - 0.022, 0);
+    k.silindir('koyu', 0.0035, tavan - h - 0.24, 0, h + 0.22, 0, 0.0035, 8);
+    k.tornala('koyu', [[r, 0], [r * 0.94, 0.07], [r * 0.6, 0.15], [0.03, 0.2], [0.02, 0.23], [0, 0.23], [0, 0.222], [0.018, 0.194], [r * 0.57, 0.144], [r * 0.9, 0.066], [r * 0.965, 0], [r, 0]], 0, h, 0);
+    k.ekle('opal', new THREE.SphereGeometry(0.06, 24, 16), 0, h + 0.07, 0);
+    k.isik(0, h + 0.07, 0, 0.065, 2);
+  },
   camasir_makinesi(k, { en, der }) {
     k.kutu('porselen', en, 0.85, der, 0, 0, 0, 0.012);
     k.ekle('krom', new THREE.TorusGeometry(0.17, 0.018, 10, 40), 0, 0.42, der / 2);
@@ -261,6 +355,36 @@ function barTaburesi(k, x, z) {
   k.kutu('kumas', 0.43, 0.09, 0.4, x, boy, z, 0.04);
   const yay = (r, y, kalinlik) => k.boru('kumas', kalinlik, Array.from({ length: 9 }, (_, i) => { const t = (0.08 + 0.84 * i / 8) * Math.PI; return [x + Math.cos(t) * r, y, z + 0.01 + Math.sin(t) * r * 0.88]; }));
   yay(0.2, boy + 0.115, 0.034); yay(0.205, boy + 0.17, 0.034); yay(0.21, boy + 0.225, 0.034);
+}
+
+// Her çizimde aynı diziyi veren rastgele sayı
+function rasgele(s) { return () => (s = (s * 16807) % 2147483647) / 2147483647; }
+
+// Dalgalı kumaş: en boyunca dalga (m) aralıklı pili, derinliği ±gen
+function pileli(en, boy, gen, dalga) {
+  const tur = Math.max(2, Math.round(en / dalga)), n = tur * 8, g = new THREE.PlaneGeometry(en, boy, n, 1).translate(0, boy / 2, 0), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = (p.getX(i) / en + 0.5) * tur * 2 * Math.PI;
+    p.setZ(i, gen * Math.sin(u + 0.6 * Math.sin(u * 0.31)) * (p.getY(i) < 0.01 ? 1.15 : 0.85));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+// Kumaş lamba başlığı: altı ve üstü açık koni, içinde ampul
+function abajur(k, x, y, r, boy, guc) {
+  k.ekle('abajur', new THREE.CylinderGeometry(r * 0.78, r, boy, 32, 1, true), x, y + boy / 2, 0);
+  k.isik(x, y + boy / 2, 0, r * 1.06, guc);
+}
+
+function camMasa(k, en, der, boy) {
+  k.cam(en, der, 0, boy, 0, 'y');
+  for (const s of [-1, 1]) { k.kutu('cam_kenar', en, 0.01, 0.002, 0, boy - 0.01, s * der / 2); k.kutu('cam_kenar', 0.002, 0.01, der, s * en / 2, boy - 0.01, 0); }
+  for (const x of [-1, 1]) {
+    for (const z of [-1, 1]) k.kutu('pirinc', 0.022, boy - 0.012, 0.022, x * (en / 2 - 0.06), 0, z * (der / 2 - 0.06), 0.003);
+    k.kutu('pirinc', 0.022, 0.022, der - 0.12, x * (en / 2 - 0.06), boy - 0.034, 0, 0.003);
+  }
+  for (const z of [-1, 1]) k.kutu('pirinc', en - 0.12, 0.022, 0.022, 0, boy - 0.034, z * (der / 2 - 0.06), 0.003);
 }
 
 function masa(k, en, der, boy, kalinlik, ayak) {
@@ -305,8 +429,18 @@ function icinde(halka, x, y) {
   return ic;
 }
 
-// liste: model["mobilya"] kayıtları; tavan: oda yüksekliği (m). Dönen: [{m: malzeme adı, geo}]
-export function mobilyaParcalari(liste, tavan) {
+// Üstüne abajur ve vazo konabilen eşyaların yüksekliği
+const USTU = { komodin: 0.5, konsol: 0.46, televizyon: 0.46, sehpa: 0.41, cam_sehpa: 0.4, masa: 0.75, cam_masa: 0.74, tezgah: 0.9, ada: 0.93 };
+
+function iz(e) {
+  if (e.dis) return e.dis;
+  const c = Math.cos(e.aci), s = Math.sin(e.aci);
+  return [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([a, b]) => [e.x + (c * a * e.der - s * b * e.en) / 2, e.y + (s * a * e.der + c * b * e.en) / 2]);
+}
+
+// liste: model["mobilya"] kayıtları; tavan: oda yüksekliği (m); halkalar: odaların plan sınırları (duşun duvarsız yanları için).
+// Dönen: [{m: malzeme adı, geo}], ayrıca isiklar: [{yer, yarim, r, guc}] (dünya ekseninde)
+export function mobilyaParcalari(liste, tavan, halkalar = []) {
   const k = new Kurucu();
   const evyeler = liste.filter((e) => e.tur === 'evye');
   for (const e of liste) {
@@ -321,12 +455,30 @@ export function mobilyaParcalari(liste, tavan) {
       const ust = Math.min(2.2, tavan - 0.1);
       k.plan('dolap', e.dis, e.z + 1.5, e.z + ust);
       kapaklar(k, e, 0.45, [[1.495, ust]]);
+      for (const [x0, y0, x1, y1, kapak] of e.yuzler) { // altında, kapağın gerisinde şerit ışık
+        const boy = Math.hypot(x1 - x0, y1 - y0);
+        if (!kapak || boy < 0.3) continue;
+        k.yer({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: e.z, aci: Math.atan2(-(x1 - x0) / boy, (y1 - y0) / boy) });
+        k.kutu('led', boy - 0.08, 0.008, 0.014, 0, 1.491, -0.05);
+        k.isik(0, 1.486, -0.05, 0.012, 0.35 * boy, boy / 2 - 0.05);
+      }
     }
   }
   for (const e of liste) {
     if (!ESYA[e.tur]) continue;
     k.yer(e);
-    ESYA[e.tur](k, { ...e, tavan });
+    const ek = { tavan };
+    if (e.tur === 'abajur' || e.tur === 'vazo') {
+      ek.ust = Math.max(0, ...liste.filter((o) => USTU[o.tur] && o.kat === e.kat && Math.abs((o.z ?? 0) - (e.z ?? 0)) < 0.5 && icinde(iz(o), e.x, e.y)).map((o) => USTU[o.tur]));
+    } else if (e.tur === 'dus') { // yanın 10 cm ötesi hâlâ odaysa orada duvar yoktur
+      const c = Math.cos(e.aci), s = Math.sin(e.aci);
+      ek.acik = ['z', 'x', '-x'].filter((y) => {
+        const a = y === 'z' ? e.der / 2 + 0.1 : 0, b = y === 'z' ? 0 : (y === 'x' ? 1 : -1) * (e.en / 2 + 0.1); // eşyanın x ekseni planda (−s, c) yönüdür
+        return halkalar.some((h) => icinde(h[0], e.x + c * a - s * b, e.y + s * a + c * b));
+      });
+    }
+    ESYA[e.tur](k, { ...e, ...ek });
   }
+  k.parcalar.isiklar = k.isiklar;
   return k.parcalar;
 }

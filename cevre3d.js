@@ -15,9 +15,11 @@ function icinde(halka, x, y) {
 }
 
 // Gerçek çevre (OpenStreetMap, motorun arsa.cevre bilgisi): komşu binalar sade kütle, yollar asfalt. Katı yazmayan bina [kat] katlı sayılır.
-export function komsuParcalari(cevre, z, kat = 2) {
+// boylar: binaların yükseklikleri (m), sırayla virgüllü metin; 0: bina yok
+export function komsuParcalari(cevre, z, boylar) {
   const plan = (m, p, z0, z1) => ({ m, geo: planGeometrisi({ dis: p.dis, delikler: p.delikler, z0, z1 }) });
-  return [...cevre.binalar.map((b) => plan('komsu', b, z - 0.3, z + (b.boy ?? (b.kat ?? kat) * 3 + 0.4))), ...cevre.yollar.map((y) => plan('asfalt', y, z - 0.05, z + 0.01))];
+  const h = boylar.split(',').map(Number);
+  return [...cevre.binalar.flatMap((b, i) => (h[i] > 0 ? [{ ...plan('komsu', b, z - 0.3, z + h[i]), bina: b }] : [])), ...cevre.yollar.map((y) => plan('asfalt', y, z - 0.05, z + 0.01))];
 }
 
 // secim: {arsa, agac, cit, araba, yol}; bina: {halka: [[x, y]] kutu, odalar, zemin, parcalar, arsa: motorun arsa bilgisi}; gezi: kesintisiz gezide kameranın geçtiği [x, y] noktaları

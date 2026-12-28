@@ -299,6 +299,7 @@ class Goruntuleyici {
   // Vaziyet planından okunan parsel, yol, kenar boyları (m) ve kuzey oku; kesitten ve sığdırmadan etkilenmez
   arsayiKur(a, z) {
     this.temizle(this.arsa);
+    this.komsu = null;
     if (!a) return;
     const yer = ([x, y], h = 0) => new THREE.Vector3(x, z + h, -y);
     const alan = (halka, renk, opaklik, h) => {
@@ -323,7 +324,7 @@ class Goruntuleyici {
     this.yazi('K', 0xff6b6b, yer([uc[0] + yon[0] * 0.7, uc[1] + yon[1] * 0.7], 0.05), 0.045, this.arsa);
   }
 
-  // Komşu binalar, yollar ve deniz (OpenStreetMap); katı yazmayan bina 2 katlı çizilir
+  // Komşu binalar, yollar ve deniz (OpenStreetMap)
   cevreyiKur(c, z) {
     const sekil = (p) => { const s = new THREE.Shape(p.dis.map(([x, y]) => new THREE.Vector2(x, y))); for (const d of p.delikler) s.holes.push(new THREE.Path(d.map(([x, y]) => new THREE.Vector2(x, y)))); return s; };
     const duz = (liste, renk, opaklik, h) => {
@@ -331,9 +332,25 @@ class Goruntuleyici {
     };
     duz(c.deniz, 0x2f7fb8, 0.55, 0.01);
     duz(c.yollar, 0x8b9097, 0.35, 0.03);
-    const geo = mergeGeometries(c.binalar.map((b) => planGeometrisi({ ...b, z0: z, z1: z + (b.boy ?? (b.kat ?? 2) * 3 + 0.4) })));
-    if (!geo) return;
-    this.arsa.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xaab0b8, transparent: true, opacity: 0.45, roughness: 1, depthWrite: false })),
+    this.komsu = { grup: new THREE.Group(), binalar: c.binalar, z };
+    this.arsa.add(this.komsu.grup);
+    this.komsulariKur();
+  }
+
+  // Komşu binaların yükseklikleri (m), sırayla virgüllü metin; 0: bina yok
+  komsuBoylari(boylar) {
+    if (boylar === this.komsuBoy) return;
+    this.komsuBoy = boylar;
+    if (this.komsu) this.komsulariKur();
+  }
+
+  komsulariKur() {
+    const { grup, binalar, z } = this.komsu, h = (this.komsuBoy ?? '').split(',').map(Number);
+    this.temizle(grup);
+    const parcalar = binalar.flatMap((b, i) => (h[i] > 0 ? [planGeometrisi({ ...b, z0: z, z1: z + h[i] })] : []));
+    if (!parcalar.length) return;
+    const geo = mergeGeometries(parcalar);
+    grup.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xaab0b8, transparent: true, opacity: 0.45, roughness: 1, depthWrite: false })),
       new THREE.LineSegments(new THREE.EdgesGeometry(geo, 20), new THREE.LineBasicMaterial({ color: 0x59606a, transparent: true, opacity: 0.5 })));
   }
 

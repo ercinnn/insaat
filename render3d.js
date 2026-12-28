@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 import { mobilyaParcalari } from './mobilya3d.js?v=5';
-import { cevreParcalari, komsuParcalari } from './cevre3d.js?v=3';
+import { cevreParcalari, komsuParcalari } from './cevre3d.js?v=4';
 import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=3';
 
 const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tezgah_fayansi', 'supurgelik', 'kapi', 'dograma', 'metal', 'mermer', 'sap',
@@ -1252,7 +1252,7 @@ class OdaRenderi {
     } else if (dis) this.disYapi ??= this.disYapiKur(dis.odalar);
     const yapi = dis?.kesik ? this.kesikYapi.yapi : dis ? this.disYapi : this.yapi;
     const kanatlar = kapilar.map((k) => ucgenle(kanat(k)));
-    const cevreParca = cevre?.kur(), cevreTur = cevreParca?.map((p) => p.m), cevreAg = cevreParca && ucgenle(cevreParca);
+    const cevreParca = cevre?.kur(), cevreBina = cevreParca?.map((p) => p.bina), cevreAg = cevreParca && ucgenle(cevreParca);
     const ekler = [ucgenle(lambalar.map(([x, y, z]) => ({ m: 'isik', geo: new THREE.BoxGeometry(0.6, 0.02, 0.6).translate(x, y + 0.012, z) }))), ...(cevreAg ? [cevreAg] : [])], esya = this.esyaKur(mobilya, tavan).ag;
     const e = Object.fromEntries(['konum', 'normal', 'malzeme'].map((a) => [a, [esya, ...ekler].map((x) => x[a])]));
     const eBoy = e.malzeme.reduce((t, x) => t + x.length, 0);
@@ -1279,9 +1279,8 @@ class OdaRenderi {
     this.komsular = [];
     if (this.gercek && cevreAg) {
       let yer = yapi.malzeme.length + eBoy - cevreAg.malzeme.length;
-      const binalar = this.veri.arsa.cevre.binalar;
-      cevreTur.forEach((m, i) => {
-        const n = cevreAg.adet[i], b = m === 'komsu' ? binalar[this.komsular.length] : null;
+      cevreBina.forEach((b, i) => {
+        const n = cevreAg.adet[i];
         if (b) { let ust = -1e9; for (let k = 0; k < n; k++) ust = Math.max(ust, geo.attributes.position.getY(yer + k)); this.komsular.push({ dis: b.dis, ilk: yer, n, ust, gizli: false }); }
         yer += n;
       });
@@ -1303,7 +1302,7 @@ class OdaRenderi {
     if (oda.dis) return this.disKur(a);
     u.sekme.value = 6;
     const tavanBoy = oda.tavan - oda.zemin;
-    this.agacKur(oda.mobilya ?? [], tavanBoy, [], [], komsu && { metin: `komsu ${a.komsuKat}`, kur: () => komsuParcalari(komsu, this.veri.zeminKotu, a.komsuKat) });
+    this.agacKur(oda.mobilya ?? [], tavanBoy, [], [], komsu && { metin: `komsu ${a.komsuBoy}`, kur: () => komsuParcalari(komsu, this.veri.zeminKotu, a.komsuBoy) });
     // Tavan lambanın üstündeki gerçek yüzeydir (çatı arasında eğimlidir)
     const orta = this.lambaYeri();
     const vurus = this.tavanBul(orta[0], oda.zemin + 1.95, -orta[1]);
@@ -1527,8 +1526,8 @@ class OdaRenderi {
   cevreKur(a, yol = null) {
     const c = Object.fromEntries((a.cevre ?? '').split(',').filter(Boolean).map((x) => [x, true])), komsu = this.gercekMi(a);
     if (!a.cevre) return null;
-    const kur = () => [...cevreParcalari(c, { halka: this.oda.halkalar[0], odalar: this.oda.dis.odalar, zemin: this.veri.zeminKotu, parcalar: this.veri.parcalar, arsa: this.veri.arsa }, yol), ...(komsu ? komsuParcalari(komsu, this.veri.zeminKotu, a.komsuKat) : [])];
-    return { metin: JSON.stringify([c, yol, this.oda.halkalar, a.komsuKat]), kur };
+    const kur = () => [...cevreParcalari(c, { halka: this.oda.halkalar[0], odalar: this.oda.dis.odalar, zemin: this.veri.zeminKotu, parcalar: this.veri.parcalar, arsa: this.veri.arsa }, yol), ...(komsu ? komsuParcalari(komsu, this.veri.zeminKotu, a.komsuBoy) : [])];
+    return { metin: JSON.stringify([c, yol, this.oda.halkalar, a.komsuBoy]), kur };
   }
 
   // Kaplanan cephenin kot aralığı: yer 'zemin' ilk kat, 'ust' onun üstü, yoksa hepsi

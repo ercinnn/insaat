@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { planGeometrisi } from './geometri3d.js';
+import { komsuListesi } from './komsu3d.js?v=1';
 
 const ON = 5, YAN = 4; // bahçenin binadan taşması (m)
 
@@ -15,11 +16,10 @@ function icinde(halka, x, y) {
 }
 
 // Gerçek çevre (OpenStreetMap, motorun arsa.cevre bilgisi): komşu binalar sade kütle, yollar asfalt. Katı yazmayan bina [kat] katlı sayılır.
-// boylar: binaların yükseklikleri (m), sırayla virgüllü metin; 0: bina yok
+// boylar: yükseklikler ve elle eklenen binalar (komsu3d.js)
 export function komsuParcalari(cevre, z, boylar) {
   const plan = (m, p, z0, z1) => ({ m, geo: planGeometrisi({ dis: p.dis, delikler: p.delikler, z0, z1 }) });
-  const h = boylar.split(',').map(Number);
-  return [...cevre.binalar.flatMap((b, i) => (h[i] > 0 ? [{ ...plan('komsu', b, z - 0.3, z + h[i]), bina: b }] : [])), ...cevre.yollar.map((y) => plan('asfalt', y, z - 0.05, z + 0.01))];
+  return [...komsuListesi(cevre.binalar, boylar).map((b) => ({ ...plan('komsu', b, z - 0.3, z + b.h), bina: b })), ...cevre.yollar.map((y) => plan('asfalt', y, z - 0.05, z + 0.01))];
 }
 
 // secim: {arsa, agac, cit, araba, yol}; bina: {halka: [[x, y]] kutu, odalar, zemin, parcalar, arsa: motorun arsa bilgisi}; gezi: kesintisiz gezide kameranın geçtiği [x, y] noktaları

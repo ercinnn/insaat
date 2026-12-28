@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStruct, SAH } from 'three-mesh-bvh';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 import { mobilyaParcalari } from './mobilya3d.js?v=5';
-import { cevreParcalari, komsuParcalari } from './cevre3d.js?v=4';
+import { cevreParcalari, komsuParcalari } from './cevre3d.js?v=5';
 import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=3';
 
 const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tezgah_fayansi', 'supurgelik', 'kapi', 'dograma', 'metal', 'mermer', 'sap',

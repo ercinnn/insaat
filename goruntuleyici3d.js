@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
+import { komsuListesi } from './komsu3d.js?v=1';
 
 const MALZEME = {
   duvar:   { renk: 0xe6dccb },
@@ -337,7 +338,7 @@ class Goruntuleyici {
     this.komsulariKur();
   }
 
-  // Komşu binaların yükseklikleri (m), sırayla virgüllü metin; 0: bina yok
+  // Komşu binaların yükseklikleri ve elle eklenenler (komsu3d.js)
   komsuBoylari(boylar) {
     if (boylar === this.komsuBoy) return;
     this.komsuBoy = boylar;
@@ -345,9 +346,9 @@ class Goruntuleyici {
   }
 
   komsulariKur() {
-    const { grup, binalar, z } = this.komsu, h = (this.komsuBoy ?? '').split(',').map(Number);
+    const { grup, binalar, z } = this.komsu;
     this.temizle(grup);
-    const parcalar = binalar.flatMap((b, i) => (h[i] > 0 ? [planGeometrisi({ ...b, z0: z, z1: z + h[i] })] : []));
+    const parcalar = komsuListesi(binalar, this.komsuBoy).map((b) => planGeometrisi({ ...b, z0: z, z1: z + b.h }));
     if (!parcalar.length) return;
     const geo = mergeGeometries(parcalar);
     grup.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xaab0b8, transparent: true, opacity: 0.45, roughness: 1, depthWrite: false })),

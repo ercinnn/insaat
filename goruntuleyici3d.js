@@ -175,10 +175,11 @@ class Goruntuleyici {
     this.sigdir();
   }
 
-  // Metraj kaleminde sayılan parçalar parlak renkle çizilir, bina soluklaşır. jsonMetni: eleman dizisi | null
-  vurgula(jsonMetni) {
+  // Metraj kaleminde sayılan parçalar parlak renkle çizilir, bina soluklaşır. jsonMetni: eleman dizisi | null. solsun: false ise (inşaat aşaması) bina olduğu gibi kalır
+  vurgula(jsonMetni, solsun = true) {
     this.temizle(this.vurguGrubu);
     this.vurguVar = jsonMetni != null;
+    this.solsun = solsun;
     const kenarMalzeme = new THREE.LineBasicMaterial({ color: 0x7a3b00, transparent: true, opacity: 0.6 });
     for (const e of this.vurguVar ? JSON.parse(jsonMetni) : []) {
       const geo = e.kesit ? kesitGeometrisi(e) : planGeometrisi(e);
@@ -192,7 +193,7 @@ class Goruntuleyici {
   }
 
   soldur() {
-    const soluk = !!this.vurguVar;
+    const soluk = !!this.vurguVar && this.solsun;
     for (const c of this.grup.children) {
       const m = c.material;
       if (!c.isMesh) {

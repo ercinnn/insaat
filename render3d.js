@@ -2396,9 +2396,15 @@ class OdaRenderi {
     this.kip = 'bitti';
     this.kaynakli().toBlob((b) => {
       if (!b) return this.bildir({ durum: 'hata', mesaj: 'Görüntü dosyaya çevrilemedi.' });
+      this.sonPng = b;
       indir(b, this.son.ad);
       this.bildir({ durum: 'bitti', sure });
     }, 'image/png');
+  }
+
+  // Son "Render al" görüntüsü, teklife eklemek için
+  async png() {
+    return this.sonPng ? new Uint8Array(await this.sonPng.arrayBuffer()) : null;
   }
 
   yokEt() {

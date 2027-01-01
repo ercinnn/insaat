@@ -128,8 +128,46 @@ t.onwheel = (e) => { e.preventDefault(); dokundu = true; yakin(e.deltaY > 0 ? 1.
 
 const MUXER = 'https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.mjs';
 
-// Kareleri tarayıcının kendi video kodlayıcısıyla MP4'e yazar. hata: kodlayıcı durursa çağrılır.
-export async function videoYazici(w, h, hiz, hata) {
+const SES_HIZI = 48000;
+
+// Bilgisayardaki ses dosyası (MP3, M4A, WAV, OGG) → AudioBuffer
+export async function muzikOku(bayt) {
+  try { return await new OfflineAudioContext(2, 1, SES_HIZI).decodeAudioData(bayt.slice().buffer); } catch { throw new Error('Bu ses dosyası okunamadı. MP3, M4A ya da WAV seçin.'); }
+}
+
+async function sesKodu() {
+  if ('AudioEncoder' in window) {
+    for (const [codec, ad] of [['mp4a.40.2', 'aac'], ['opus', 'opus']]) {
+      const a = { codec, sampleRate: SES_HIZI, numberOfChannels: 2, bitrate: 160000 };
+      if ((await AudioEncoder.isConfigSupported(a).catch(() => null))?.supported) return [a, ad];
+    }
+  }
+  throw new Error('Bu tarayıcı videoya müzik ekleyemiyor. Müziği kaldırın ya da güncel Chrome / Edge kullanın.');
+}
+
+// Müziği videonun boyuna getirir: kısaysa başa döner (ek yerinde yarım saniye kısılıp açılır), sonda 3 sn'de söner
+async function sesYaz(ses, kod, sure) {
+  const toplam = Math.round(sure * SES_HIZI), boy = ses.length, dilim = SES_HIZI / 10, ek = Math.min(SES_HIZI / 2, boy / 4), son = Math.min(3 * SES_HIZI, toplam / 3), bas = SES_HIZI / 2;
+  const kanal = [0, 1].map((k) => ses.getChannelData(Math.min(k, ses.numberOfChannels - 1)));
+  for (let i = 0; i < toplam; i += dilim) {
+    const n = Math.min(dilim, toplam - i), v = new Float32Array(2 * n);
+    for (let j = 0; j < n; j++) {
+      const t = i + j, y = t % boy;
+      let s = Math.min(1, t / bas, (toplam - t) / son);
+      if (t >= boy) s = Math.min(s, y / ek);
+      if (t - y + boy < toplam) s = Math.min(s, (boy - y) / ek);
+      v[j] = kanal[0][y] * s; v[n + j] = kanal[1][y] * s;
+    }
+    const d = new AudioData({ format: 'f32-planar', sampleRate: SES_HIZI, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i * 1e6 / SES_HIZI), data: v });
+    kod.encode(d); d.close();
+    while (kod.encodeQueueSize > 30) await bekle();
+  }
+}
+
+const bekle = () => new Promise((t) => { const k = new MessageChannel(); k.port1.onmessage = () => { k.port1.close(); t(); }; k.port2.postMessage(0); }); // arkadaki sekmede setTimeout 1 sn'ye uzar
+
+// Kareleri tarayıcının kendi video kodlayıcısıyla MP4'e yazar. hata: kodlayıcı durursa çağrılır. ses: AudioBuffer (muzikOku) ya da null.
+export async function videoYazici(w, h, hiz, hata, ses = null) {
   if (!('VideoEncoder' in window)) throw new Error('Bu tarayıcı video üretemiyor. Güncel Chrome ya da Edge kullanın.');
   const ortak = { width: w, height: h, framerate: hiz, bitrate: Math.round(w * h * hiz * 0.36), latencyMode: 'quality' };
   let ayar, tur;
@@ -138,10 +176,14 @@ export async function videoYazici(w, h, hiz, hata) {
     if ((await VideoEncoder.isConfigSupported(a).catch(() => null))?.supported) { ayar = a; tur = ad; break; }
   }
   if (!ayar) throw new Error('Tarayıcıda bu boyutta video kodlayıcı yok. Daha küçük boyut deneyin.');
+  const sesAyari = ses && await sesKodu();
   const { Muxer, ArrayBufferTarget } = await import(MUXER);
-  const kap = new Muxer({ target: new ArrayBufferTarget(), video: { codec: tur, width: w, height: h, frameRate: hiz }, fastStart: 'in-memory' });
+  const kap = new Muxer({ target: new ArrayBufferTarget(), video: { codec: tur, width: w, height: h, frameRate: hiz }, fastStart: 'in-memory', firstTimestampBehavior: 'offset',
+    ...(ses ? { audio: { codec: sesAyari[1], numberOfChannels: 2, sampleRate: SES_HIZI } } : {}) });
   const kod = new VideoEncoder({ output: (p, m) => kap.addVideoChunk(p, m), error: hata });
   kod.configure(ayar);
+  const sesci = ses && new AudioEncoder({ output: (p, m) => kap.addAudioChunk(p, m), error: hata });
+  sesci?.configure(sesAyari[0]);
   let no = 0;
   return {
     dolu: () => kod.encodeQueueSize > 6,
@@ -150,10 +192,13 @@ export async function videoYazici(w, h, hiz, hata) {
       kod.encode(kare, { keyFrame: no++ % (2 * hiz) === 0 });
       kare.close();
     },
+    // Kodlayıcı yetişene kadar bekler: arka arkaya verilen kareler belleği doldurmasın
+    async yetis() { while (kod.state === 'configured' && kod.encodeQueueSize > 6) await bekle(); },
     async bitir() {
+      if (ses) { await sesYaz(ses, sesci, no / hiz); await sesci.flush(); sesci.close(); }
       await kod.flush(); kod.close(); kap.finalize();
       return new Blob([kap.target.buffer], { type: 'video/mp4' });
     },
-    kapat() { if (kod.state !== 'closed') kod.close(); },
+    kapat() { for (const k of [kod, sesci]) if (k && k.state !== 'closed') k.close(); },
   };
 }

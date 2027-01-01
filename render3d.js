@@ -5,7 +5,7 @@ import { BVHShaderGLSL, FloatVertexAttributeTexture, MeshBVH, MeshBVHUniformStru
 import { kesitGeometrisi, planGeometrisi } from './geometri3d.js';
 import { mobilyaParcalari } from './mobilya3d.js?v=6';
 import { cevreParcalari, komsuParcalari } from './cevre3d.js?v=5';
-import { gezintiSayfasi, indir, videoYazici, zipYap } from './dosya3d.js?v=3';
+import { gezintiSayfasi, indir, muzikOku, videoYazici, zipYap } from './dosya3d.js?v=4';
 
 const MALZEME = ['duvar', 'tavan', 'parke', 'yer_fayansi', 'duvar_fayansi', 'tezgah_fayansi', 'supurgelik', 'kapi', 'dograma', 'metal', 'mermer', 'sap',
   // mobilya (mobilya3d.js)
@@ -34,6 +34,7 @@ const DUZ_RENK = { tavan: '#f2f1ee', duvar_fayansi: '#e4e6e3', tezgah_fayansi: '
   carsaf: '#f3f1ec', ortu: '#a9a59c', ahsap: '#9b7450', koyu: '#3a3a3c', tas: '#cfcac2', celik: '#a9adb0', krom: '#c6cacd', porselen: '#f6f6f4', ayna: '#b9cdd6', cam_siyah: '#1d1f22', cephe: '#ecebe6', cati: '#5a5e62',
   subasman: '#a5a49f', hali: '#b7aa98', yaprak: '#5f7d4a', opal: '#f4efe4', calacatta: '#ece9e4', pirinc: '#b8955a', ceviz: '#6d4a32', isik: '#ffffff',
   abajur: '#e8dcc4', led: '#ffffff', tul: '#f3f2ee', perde: '#cfc6b6', tablo: '#a8917c', yol: '#b4aea4', araba: '#39424d', asfalt: '#55565a', cam_kenar: '#7fae9f', komsu: '#d3cfc6' };
+const GIRIS_SURESI = 3.5, KAPANIS_SURESI = 4; // videonun yazıları (sn); sunum_duzenleyici.dart'ta da yazar
 const KAYNAK = '© OpenStreetMap katkıcıları'; // gerçek çevre görünen görüntülere yazılır (ODbL)
 const GECMIS = 96; // videoda bir pikselin önceki karelerden taşıdığı en çok örnek
 
@@ -1024,7 +1025,7 @@ class OdaRenderi {
   constructor(kap, bildir) {
     this.kap = kap;
     this.bildir = (d) => {
-      if ((this.is || this.kip === 'render') && (d.durum === 'onizleme' || d.durum === 'hazirlaniyor')) return; // iş sürerken ara durumlar bildirilmez
+      if ((this.is || this.kip === 'render' || this.paketleniyor) && (d.durum === 'onizleme' || d.durum === 'hazirlaniyor')) return; // iş sürerken ara durumlar bildirilmez
       if (d.durum === 'hata') this.isBirak();
       bildir(JSON.stringify(d));
     };
@@ -1948,6 +1949,7 @@ class OdaRenderi {
   al(w, h, n, ad) {
     this.geziKapat();
     if (!this.hazir || !this.oda || this.is) return;
+    this.sonDosyalar = null;
     this.hedefKam = null; this.hizliVar = this.sadeVar = this.sadeBildi = false; // render bitip ön izlemeye dönülünce panele yeniden bildirilir
     if (!this.izliVar) this.pozBekliyor = true;
     this.kip = 'render';
@@ -1957,11 +1959,13 @@ class OdaRenderi {
   }
 
   // Toplu iş: {tur: 'resim' | '360' | 'video', w, h, n, ad, yazi, odalar: [{oda, ayar, fov}], isler: [{no: odalar sırası, ad, kareler: [[x, y, aci, yuk, uzak]]}]}
+  // ikili: {adlar, ayniPoz}: iki seçeneğin aynı yerden alınan resmi yan yana tek PNG olur. kart (video): {giris | kapanis: {baslik, satirlar}, kose, logo: veri adresi, renk, muzik}
   // Resimde her iş tek kare ve tek PNG'dir, hepsi bir ZIP'te iner; 360'ta hepsi tek gezinti sayfasındadır (burada: kameranın o anki yerinden); videoda her iş bir çekimdir.
   async seri(metin) {
     this.geziKapat();
     if (!this.hazir || !this.oda || this.is) return;
     const is = JSON.parse(metin);
+    this.sonDosyalar = null;
     this.geri = { oda: this.odaMetni, ayar: this.ayarMetni, goz: { ...this.goz }, yorunge: this.yorunge && { ...this.yorunge } };
     Object.assign(is, { sira: -1, dosyalar: [], biten: 0, toplam: is.isler.reduce((t, i) => t + i.kareler.length, 0), kareNo: 0 });
     this.is = is;
@@ -1974,9 +1978,12 @@ class OdaRenderi {
     navigator.wakeLock?.request('screen').then((k) => { if (this.is === is) this.uyanik = k; else k.release(); }, () => {});
     try {
       if (is.tur === 'video') {
-        is.yazici = await videoYazici(is.w, is.h, VIDEO_HIZ, (h) => { if (this.is === is) this.bildir({ durum: 'hata', mesaj: `Video yazılamadı: ${h.message ?? h}` }); });
+        is.yazici = await videoYazici(is.w, is.h, VIDEO_HIZ, (h) => { if (this.is === is) this.bildir({ durum: 'hata', mesaj: `Video yazılamadı: ${h.message ?? h}` }); }, is.kart?.muzik ? this.muzik : null);
         if (this.is !== is) return is.yazici.kapat();
         is.tuval = Object.assign(document.createElement('canvas'), { width: is.w, height: is.h });
+        if (is.kart?.logo) is.logo = await createImageBitmap(await (await fetch(is.kart.logo)).blob());
+        if (is.kart?.giris) await this.kartYaz(is, is.yazici, is.kart.giris, GIRIS_SURESI, false);
+        if (this.is !== is) return; // yazı eklenirken durduruldu
       }
       this.sonrakiIs();
     } catch (h) { this.bildir({ durum: 'hata', mesaj: `${h.message ?? h}` }); }
@@ -1992,7 +1999,7 @@ class OdaRenderi {
       if (is.gezdi = !!i.gezi) this.geziKur(i, o.ayar);
     }
     is.kare = 0;
-    if (is.tur !== 'video') { this.pozBekliyor = true; return this.kareyeKoy(is.n); }
+    if (is.tur !== 'video') { this.pozBekliyor = !(is.ikili?.ayniPoz && is.sira > 0); return this.kareyeKoy(is.n); }
     // Kamera bakışa göre yatayla görüntü kaydırma arasında geçerse kare sıçrar: çekim boyunca biri kullanılır
     if (!i.gezi) this.kaydirma = i.kareler.every((k) => Math.abs(k[3]) < 0.3);
     // Poz çekim boyunca yumuşak değişsin: önce yol üstündeki birkaç yerde ölçülür
@@ -2069,9 +2076,74 @@ class OdaRenderi {
       c.fillText(y.yazi, h * 0.07, h * 0.92, w - h * 0.14);
       c.shadowBlur = 0; c.shadowColor = 'transparent';
     }
+    const { logo, kart } = this.is;
+    if (logo && kart.kose) {
+      const o = Math.min(h * 0.12 / logo.height, w * 0.18 / logo.width);
+      c.globalAlpha = 0.92; c.imageSmoothingQuality = 'high';
+      c.drawImage(logo, w - h * 0.04 - logo.width * o, h * 0.04, logo.width * o, logo.height * o);
+    }
     const koyu = 1 - Math.min(sinir((kare + 1) / 10), sinir((i.kareler.length - kare) / 10));
     if (koyu > 0) { c.globalAlpha = koyu; c.fillStyle = '#000'; c.fillRect(0, 0, w, h); }
     yazici.ekle(tuval);
+  }
+
+  // Videonun başındaki ve sonundaki yazı: açık zeminde logo, başlık, renkli şerit ve alt satırlar. Başta sonu, sonda başı kararır (komşu çekim siyahtan açılır)
+  async kartYaz(is, yazici, { baslik, satirlar }, sure, sonda) {
+    const { w, h, tuval, logo } = is, c = tuval.getContext('2d'), n = Math.round(sure * VIDEO_HIZ), sinir = (v) => Math.max(0, Math.min(1, v));
+    const yazi = (metin, boy, kalin) => { // sığmayan satır küçülür
+      c.font = `${kalin} ${boy}px "Segoe UI", Arial, sans-serif`;
+      const en = c.measureText(metin).width;
+      if (en > w * 0.84) c.font = `${kalin} ${boy * w * 0.84 / en}px "Segoe UI", Arial, sans-serif`;
+      c.fillText(metin, w / 2, 0);
+    };
+    const lo = logo ? Math.min(h * 0.28 / logo.height, w * 0.4 / logo.width) : 0, lh = logo ? logo.height * lo + h * 0.06 : 0;
+    const bas = (h - lh - h * (baslik ? 0.13 : 0) - satirlar.length * h * 0.058) / 2;
+    for (let i = 0; i < n; i++) {
+      const g = sinir((i - 3) / 16), a = g * g * (3 - 2 * g);
+      c.globalAlpha = 1; c.fillStyle = '#f4f2ee'; c.fillRect(0, 0, w, h);
+      c.globalAlpha = a; c.imageSmoothingQuality = 'high';
+      if (logo) c.drawImage(logo, (w - logo.width * lo) / 2, bas, logo.width * lo, logo.height * lo);
+      c.save();
+      c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+      c.translate(0, bas + lh + h * 0.065);
+      if (baslik) {
+        c.fillStyle = '#262626'; yazi(baslik, h * 0.068, 700);
+        c.fillStyle = is.kart.renk; c.fillRect(w / 2 - h * 0.06 * a, h * 0.03, h * 0.12 * a, h * 0.006);
+        c.translate(0, h * 0.1);
+      }
+      c.fillStyle = '#6b6b6b';
+      for (const s of satirlar) { yazi(s, h * 0.036, 400); c.translate(0, h * 0.058); }
+      c.restore();
+      const koyu = 1 - (sonda ? sinir(i / 10) : sinir((n - 1 - i) / 10));
+      if (koyu > 0) { c.globalAlpha = koyu; c.fillStyle = '#000'; c.fillRect(0, 0, w, h); }
+      yazici.ekle(tuval);
+      await yazici.yetis();
+      if (!sonda && this.is !== is) return;
+    }
+    c.globalAlpha = 1;
+  }
+
+  // Videoya eklenecek müzik; bayt null: kaldırır. Saniyesini döner
+  async muzikSec(bayt) {
+    this.muzik = null;
+    if (bayt) this.muzik = await muzikOku(bayt);
+    return this.muzik?.duration ?? 0;
+  }
+
+  // İki seçenek tek resimde, arada ince boşluk; adları sol altlarında
+  async ikiliResim(dosyalar, adlar) {
+    const [a, b] = await Promise.all(dosyalar.map((d) => createImageBitmap(d.blob))), w = a.width, h = a.height, ara = Math.max(4, Math.round(h * 0.008));
+    const t = Object.assign(document.createElement('canvas'), { width: 2 * w + ara, height: h }), c = t.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, t.width, h);
+    for (const [i, r] of [a, b].entries()) {
+      const x = i * (w + ara), boy = h * 0.036, pay = h * 0.02;
+      c.drawImage(r, x, 0); r.close();
+      c.font = `600 ${boy}px "Segoe UI", Arial, sans-serif`; c.textBaseline = 'middle';
+      const en = Math.min(c.measureText(adlar[i]).width, w * 0.7);
+      c.fillStyle = 'rgba(20,20,20,0.72)'; c.beginPath(); c.roundRect(x + pay, h - pay - boy * 1.9, en + boy * 1.4, boy * 1.9, boy * 0.4); c.fill();
+      c.fillStyle = '#fff'; c.fillText(adlar[i], x + pay + boy * 0.7, h - pay - boy * 0.92, en);
+    }
+    return new Promise((tamam, hata) => t.toBlob((v) => (v ? tamam(v) : hata(new Error('görüntü çevrilemedi'))), 'image/png'));
   }
 
   // Yarıda kesilen iş de verilir: biten görüntüler ya da videonun o ana kadarki bölümü
@@ -2084,18 +2156,33 @@ class OdaRenderi {
     try {
       if (is.tur === 'video') {
         if (is.biten < VIDEO_HIZ) { yazici?.kapat(); return this.bildir({ durum: 'onizleme' }); }
-        indir(await yazici.bitir(), is.ad);
-        this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${Math.round(is.biten / VIDEO_HIZ)} saniyelik video indirildi` });
+        this.paketleniyor = true; // kapanış yazısı ve müzik birkaç saniye sürer
+        this.bildir({ durum: 'render', oran: 1, is: 'Video dosyası hazırlanıyor' });
+        if (is.kart?.kapanis) await this.kartYaz(is, yazici, is.kart.kapanis, KAPANIS_SURESI, true);
+        const dosya = await yazici.bitir();
+        this.paketleniyor = false;
+        indir(dosya, is.ad);
+        this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${Math.round(is.biten / VIDEO_HIZ + (is.kart?.giris ? GIRIS_SURESI : 0) + (is.kart?.kapanis ? KAPANIS_SURESI : 0))} saniyelik video indirildi` });
       } else {
-        if (!is.dosyalar.length) return this.bildir({ durum: 'onizleme' });
+        if (is.dosyalar.length < (is.ikili ? 2 : 1)) return this.bildir({ durum: 'onizleme' });
+        if (is.ikili) {
+          this.sonPng = await this.ikiliResim(is.dosyalar, is.ikili.adlar);
+          indir(this.sonPng, is.ad);
+          return this.bildir({ durum: 'bitti', sure, mesaj: 'Karşılaştırma görüntüsü indirildi' });
+        }
         if (is.tur === '360') {
           indir(await gezintiSayfasi(is.dosyalar, is.kaynak), is.ad);
           return this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${is.dosyalar.length} yerin 360° gezinti sayfası indirildi` });
         }
+        this.sonDosyalar = is.dosyalar;
         indir(await zipYap(is.dosyalar), is.ad);
         this.bildir({ durum: 'bitti', sure, mesaj: `${bas}${is.dosyalar.length} görüntü tek ZIP dosyasında indirildi` });
       }
-    } catch (h) { this.bildir({ durum: 'hata', mesaj: `Dosya hazırlanamadı: ${h.message ?? h}` }); }
+    } catch (h) {
+      this.paketleniyor = false;
+      yazici?.kapat();
+      this.bildir({ durum: 'hata', mesaj: `Dosya hazırlanamadı: ${h.message ?? h}` });
+    }
   }
 
   // Toplu işi kapatır, görüntüyü iş başlamadan önceki yere döndürür
@@ -2623,6 +2710,12 @@ class OdaRenderi {
   // Son "Render al" görüntüsü, teklife eklemek için
   async png() {
     return this.sonPng ? new Uint8Array(await this.sonPng.arrayBuffer()) : null;
+  }
+
+  // Son toplu işin i. görüntüsü, sunuma eklemek için
+  async dosya(i) {
+    const d = this.sonDosyalar?.[i];
+    return d ? new Uint8Array(await d.blob.arrayBuffer()) : null;
   }
 
   yokEt() {

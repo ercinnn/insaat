@@ -271,7 +271,7 @@ const ESYA = {
   perde(k, { en, tavan }) {
     const ust = tavan - 0.05, yan = Math.max(0.2, Math.min(0.48, en * 0.17));
     k.kutu('dolap', en, 0.045, 0.13, 0, ust, 0, 0.004);
-    for (const s of [-1, 1]) k.ekle('perde', pileli(yan, ust - 0.01, 0.034, 0.075), s * (en - yan) / 2, 0.012, 0.024);
+    for (const s of [-1, 1]) k.ekle('perde', pileli(yan, ust - 0.01, 0.034, 0.075, true), s * (en - yan) / 2, 0.012, 0.024);
     k.ekle('tul', pileli(en - 0.06, ust - 0.01, 0.014, 0.09), 0, 0.012, -0.034);
   },
   // Duvara asılı tablo; geniş olan üç parçadır
@@ -361,13 +361,23 @@ function barTaburesi(k, x, z) {
 function rasgele(s) { return () => (s = (s * 16807) % 2147483647) / 2147483647; }
 
 // Dalgalı kumaş: en boyunca dalga (m) aralıklı pili, derinliği ±gen
-function pileli(en, boy, gen, dalga) {
-  const tur = Math.max(2, Math.round(en / dalga)), n = tur * 8, g = new THREE.PlaneGeometry(en, boy, n, 1).translate(0, boy / 2, 0), p = g.attributes.position;
+// kalin: ışık geçirmeyen perde. Pileler piksel kadar sık olduğundan gölgesi ışıktan gelirse gren giderilemiyor, kumaş simli görünüyordu:
+// normali neredeyse düz tutulur, kıvrımın koyuluğu (kivrim: dipte 0,4, tepede 1) yüzey rengine verilir
+function pileli(en, boy, gen, dalga, kalin = false) {
+  const tur = Math.max(2, Math.round(en / dalga)), n = tur * (kalin ? 12 : 8), g = new THREE.PlaneGeometry(en, boy, n, 1).translate(0, boy / 2, 0), p = g.attributes.position;
+  const kivrim = new Float32Array(p.count);
   for (let i = 0; i < p.count; i++) {
-    const u = (p.getX(i) / en + 0.5) * tur * 2 * Math.PI;
-    p.setZ(i, gen * Math.sin(u + 0.6 * Math.sin(u * 0.31)) * (p.getY(i) < 0.01 ? 1.15 : 0.85));
+    const u = (p.getX(i) / en + 0.5) * tur * 2 * Math.PI, s = Math.sin(u + 0.6 * Math.sin(u * 0.31));
+    p.setZ(i, gen * s * (p.getY(i) < 0.01 ? 1.15 : 0.85));
+    kivrim[i] = 0.7 + 0.3 * s;
   }
   g.computeVertexNormals();
+  if (kalin) {
+    const v = g.attributes.normal;
+    for (let i = 0; i < v.count; i++) v.setXYZ(i, v.getX(i) * 0.06, 0, 1);
+    g.normalizeNormals();
+    g.setAttribute('kivrim', new THREE.BufferAttribute(kivrim, 1));
+  }
   return g;
 }
 
